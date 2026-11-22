@@ -10,7 +10,6 @@ Target folder: --model-dir, else <--models-dir>/Inkling-2-Mini, else $INGINE_MOD
 <repo>/models/Inkling-2-Mini. Exit status: 0 verified, 1 missing/mismatching files or download error.
 """
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -18,6 +17,12 @@ import re
 import shutil
 import sys
 import time
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -134,13 +139,30 @@ def main():
         return
 
     destination.mkdir(parents=True, exist_ok=True)
-    fd = os.open(destination / ".ingine-download.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    fd = os.open(destination / ".ingine-download.lock",
+                 os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+
+    def lock_exclusive(stream, blocking):
+        if fcntl is not None:
+            fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        else:
+            # msvcrt locks a byte range at the current position; retry by hand when blocking.
+            mode = msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK
+            while True:
+                try:
+                    msvcrt.locking(stream.fileno(), mode, 1)
+                    return
+                except OSError:
+                    if not blocking:
+                        raise BlockingIOError from None
+                    time.sleep(1)
+
     with os.fdopen(fd, "r+") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_exclusive(lock, blocking=False)
         except BlockingIOError:
             print("Another download into this folder is running; waiting for it...", flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock_exclusive(lock, blocking=True)
         present = [name for name in files if (destination / name).exists() or (destination / name).is_symlink()]
         previous = None
         if present:
