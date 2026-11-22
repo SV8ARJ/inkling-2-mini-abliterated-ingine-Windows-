@@ -64,7 +64,13 @@ public:
     SafetensorsFile& operator=(SafetensorsFile&& other) noexcept;
 
     [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
-    [[nodiscard]] int fd() const noexcept { return fd_; }
+    [[nodiscard]] int fd() const noexcept {
+#ifndef _WIN32
+        return fd_;
+#else
+        return -1;
+#endif
+    }
     [[nodiscard]] std::uint64_t file_size() const noexcept { return file_size_; }
     [[nodiscard]] std::uint64_t data_offset() const noexcept { return data_offset_; }
     // "__metadata__" (string values only, as the format requires); empty when absent.
@@ -92,7 +98,11 @@ private:
     };
 
     std::filesystem::path path_;
+#ifdef _WIN32
+    void* fh_                 = nullptr; // HANDLE
+#else
     int fd_                    = -1;
+#endif
     std::uint64_t file_size_   = 0;
     std::uint64_t data_offset_ = 0;
     std::map<std::string, std::string> metadata_;

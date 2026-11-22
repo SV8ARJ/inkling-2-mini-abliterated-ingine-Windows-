@@ -38,6 +38,16 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# MSVC needs /utf-8 (spdlog's bundled fmt static_asserts for it, and the sources hold UTF-8 text).
+# CUDA compiles pass host options through -Xcompiler, so scope the flag to C and C++.
+# CCCL (libcu++) requires the standard-conforming preprocessor; cuda_runtime.h pulls in windows.h,
+# so NOMINMAX must be set before any include.
+if(MSVC)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>
+                      $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>)
+  add_compile_definitions(NOMINMAX)
+endif()
+
 if(CMAKE_GENERATOR MATCHES "Ninja")
   set_property(GLOBAL PROPERTY JOB_POOLS ingine_link=1)
   set(CMAKE_JOB_POOL_LINK ingine_link)

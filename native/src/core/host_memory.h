@@ -41,6 +41,7 @@ private:
     void release() noexcept;
 
     std::byte* data_         = nullptr;
+    void* raw_               = nullptr; // Windows: base of the untrimmed reservation
     std::size_t size_        = 0;
     bool registered_         = false;
     void* device_            = nullptr;

@@ -2,7 +2,9 @@
 
 #include "engine/log.h"
 
+#ifndef _WIN32
 #include <cxxabi.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -26,11 +28,16 @@ std::string random_hex32() {
 }
 
 std::string type_name(const std::exception& e) {
+#ifndef _WIN32
   int status = 0;
   char* name = abi::__cxa_demangle(typeid(e).name(), nullptr, nullptr, &status);
   std::string out = status == 0 && name ? name : typeid(e).name();
   std::free(name);
   return out;
+#else
+  // MSVC's typeid().name() is already the human-readable form.
+  return typeid(e).name();
+#endif
 }
 
 }  // namespace

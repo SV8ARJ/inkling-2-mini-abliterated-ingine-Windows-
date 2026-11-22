@@ -10,10 +10,17 @@
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <exception>
 #include <filesystem>
@@ -25,12 +32,29 @@
 
 namespace {
 
+#ifdef _WIN32
+
+std::atomic<bool> g_stop{false};
+
+BOOL WINAPI handle_console_event(DWORD) {
+  g_stop.store(true, std::memory_order_release);
+  return TRUE;
+}
+
+void request_stop() { g_stop.store(true, std::memory_order_release); }
+
+#else
+
 int g_stop_pipe[2] = {-1, -1};
 
 void handle_signal(int) {
   const char c = 's';
   (void)!::write(g_stop_pipe[1], &c, 1);
 }
+
+void request_stop() { handle_signal(0); }
+
+#endif
 
 // tokenizer_config.json "model_max_length" (the Python server's fallback context limit), else 1 << 20.
 int tokenizer_max_length(const std::filesystem::path& model_dir) {
@@ -128,7 +152,9 @@ int main(int argc, char** argv) {
     std::cerr << "ingine-serve: error: unknown level: '" << log_level << "'\n";
     return 2;
   }
+#ifndef _WIN32
   std::signal(SIGPIPE, SIG_IGN);
+#endif
 
   try {
     const ingine::text::ChatFormat fmt = ingine::text::ChatFormat::load(model_dir);
@@ -176,9 +202,15 @@ int main(int argc, char** argv) {
       return 1;
     }
 
+#ifdef _WIN32
+    if (!::SetConsoleCtrlHandler(handle_console_event, TRUE)) {
+      throw std::runtime_error("SetConsoleCtrlHandler failed");
+    }
+#else
     if (::pipe(g_stop_pipe) != 0) throw std::runtime_error("pipe() failed");
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
+#endif
     log.info("image input: {}", !no_vision && generator->supports_images()
                                     ? fmt::format("on (at most {} tokens per image, {} images and {} image tokens per request)",
                                                   image_max_tokens, max_images, max_image_tokens)
@@ -187,11 +219,17 @@ int main(int argc, char** argv) {
     bool listened = true;
     std::thread listener([&] {
       listened = server.listen();
-      handle_signal(0);  // the accept loop ended on its own: wake the main thread
+      request_stop();  // the accept loop ended on its own: wake the main thread
     });
+#ifdef _WIN32
+    while (!g_stop.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+#else
     char c;
     while (::read(g_stop_pipe[0], &c, 1) < 0 && errno == EINTR) {
     }
+#endif
     server.stop();
     listener.join();
     if (!listened) {

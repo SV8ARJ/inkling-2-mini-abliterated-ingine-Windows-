@@ -14,9 +14,14 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 namespace ingine {
 namespace {
@@ -30,6 +35,12 @@ constexpr std::uint64_t kMaxHeaderBytes = 100ull << 20; // the safetensors refer
 [[noreturn]] void fail_errno(const std::filesystem::path& path, const std::string& what) {
     fail(path, what + ": " + std::strerror(errno));
 }
+
+#ifdef _WIN32
+[[noreturn]] void fail_win(const std::filesystem::path& path, const std::string& what) {
+    fail(path, what + ": Windows error " + std::to_string(::GetLastError()));
+}
+#endif
 
 std::string cuda_message(const char* what, cudaError_t err) {
     return std::string(what) + ": " + cudaGetErrorName(err) + ": " + cudaGetErrorString(err);
@@ -106,6 +117,15 @@ Tensor SafetensorsTensor::view(void* data) const {
 }
 
 SafetensorsFile::SafetensorsFile(const std::filesystem::path& path) : path_(path) {
+#ifdef _WIN32
+    fh_ = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (fh_ == INVALID_HANDLE_VALUE) { fail_win(path_, "open failed"); }
+    try {
+        LARGE_INTEGER size{};
+        if (!::GetFileSizeEx(fh_, &size)) { fail_win(path_, "GetFileSizeEx failed"); }
+        file_size_ = static_cast<std::uint64_t>(size.QuadPart);
+#else
     fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd_ < 0) { fail_errno(path_, "open failed"); }
     try {
@@ -113,6 +133,7 @@ SafetensorsFile::SafetensorsFile(const std::filesystem::path& path) : path_(path
         if (::fstat(fd_, &st) != 0) { fail_errno(path_, "fstat failed"); }
         file_size_ = static_cast<std::uint64_t>(st.st_size);
         (void)::posix_fadvise(fd_, 0, 0, POSIX_FADV_SEQUENTIAL);
+#endif
 
         if (file_size_ < 8) { fail(path_, "file shorter than the 8-byte header length"); }
         unsigned char len_bytes[8];
@@ -199,27 +220,49 @@ SafetensorsFile::SafetensorsFile(const std::filesystem::path& path) : path_(path
         index_.reserve(tensors_.size());
         for (std::size_t i = 0; i < tensors_.size(); ++i) { index_.emplace(tensors_[i].name, i); }
     } catch (...) {
+#ifdef _WIN32
+        ::CloseHandle(fh_);
+        fh_ = nullptr;
+#else
         ::close(fd_);
         fd_ = -1;
+#endif
         throw;
     }
 }
 
 SafetensorsFile::~SafetensorsFile() {
+#ifdef _WIN32
+    if (fh_ != nullptr && fh_ != INVALID_HANDLE_VALUE) { ::CloseHandle(fh_); }
+#else
     if (fd_ >= 0) { ::close(fd_); }
+#endif
 }
 
 SafetensorsFile::SafetensorsFile(SafetensorsFile&& other) noexcept
-    : path_(std::move(other.path_)), fd_(std::exchange(other.fd_, -1)),
+    : path_(std::move(other.path_)),
+#ifdef _WIN32
+      fh_(std::exchange(other.fh_, nullptr)),
+#else
+      fd_(std::exchange(other.fd_, -1)),
+#endif
       file_size_(other.file_size_), data_offset_(other.data_offset_),
       metadata_(std::move(other.metadata_)), tensors_(std::move(other.tensors_)),
       index_(std::move(other.index_)) {}
 
 SafetensorsFile& SafetensorsFile::operator=(SafetensorsFile&& other) noexcept {
     if (this != &other) {
+#ifdef _WIN32
+        if (fh_ != nullptr && fh_ != INVALID_HANDLE_VALUE) { ::CloseHandle(fh_); }
+#else
         if (fd_ >= 0) { ::close(fd_); }
+#endif
         path_        = std::move(other.path_);
+#ifdef _WIN32
+        fh_          = std::exchange(other.fh_, nullptr);
+#else
         fd_          = std::exchange(other.fd_, -1);
+#endif
         file_size_   = other.file_size_;
         data_offset_ = other.data_offset_;
         metadata_    = std::move(other.metadata_);
@@ -256,12 +299,24 @@ void SafetensorsFile::read_range(std::uint64_t offset, std::uint64_t bytes, void
     while (bytes > 0) {
         const std::size_t want =
             static_cast<std::size_t>(std::min<std::uint64_t>(bytes, std::uint64_t(1) << 30));
+#ifdef _WIN32
+        // Positional read through OVERLAPPED: thread-safe without sharing a file pointer, like pread.
+        OVERLAPPED ov{};
+        ov.Offset     = static_cast<DWORD>(offset & 0xFFFFFFFFull);
+        ov.OffsetHigh = static_cast<DWORD>(offset >> 32);
+        DWORD got     = 0;
+        if (!::ReadFile(fh_, out, static_cast<DWORD>(want), &got, &ov)) {
+            fail_win(path_, "ReadFile failed");
+        }
+        if (got == 0) { fail(path_, "unexpected end of file"); }
+#else
         const ssize_t got = ::pread(fd_, out, want, static_cast<off_t>(offset));
         if (got < 0) {
             if (errno == EINTR) { continue; }
             fail_errno(path_, "pread failed");
         }
         if (got == 0) { fail(path_, "unexpected end of file"); }
+#endif
         out += got;
         offset += static_cast<std::uint64_t>(got);
         bytes -= static_cast<std::uint64_t>(got);

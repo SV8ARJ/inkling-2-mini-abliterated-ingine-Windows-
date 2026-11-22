@@ -11,6 +11,7 @@ results/serve-*.log
 /.tools
 /.venv
 /.cuda-toolkit
+/.cuda-toolkit-win
 /models
 /.run
 # tools/publish_hf.py staging (default)

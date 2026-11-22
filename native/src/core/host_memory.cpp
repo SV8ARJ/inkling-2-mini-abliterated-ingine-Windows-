@@ -12,7 +12,12 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 namespace ingine {
 namespace {
@@ -28,6 +33,20 @@ HostRegion::HostRegion(std::size_t bytes) {
     const std::size_t size = align_huge(bytes);
     // Over-map by one huge page so the region can start on a 2 MiB boundary, then trim.
     const std::size_t span = size + kHugePageBytes;
+#ifdef _WIN32
+    // Reserve the span committed; the untouched head/tail pages never occupy physical memory, so the
+    // reservation base can simply be kept for release(). Regular large pages need a privilege.
+    void* raw = ::VirtualAlloc(nullptr, span, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (raw == nullptr) {
+        throw std::runtime_error("HostRegion: VirtualAlloc of " + std::to_string(span) +
+                                 " bytes failed: Windows error " + std::to_string(::GetLastError()));
+    }
+    const auto base    = reinterpret_cast<std::uintptr_t>(raw);
+    const auto aligned = (base + kHugePageBytes - 1) & ~(std::uintptr_t(kHugePageBytes) - 1);
+    raw_               = raw;
+    data_              = reinterpret_cast<std::byte*>(aligned);
+    size_              = size;
+#else
     void* raw = ::mmap(nullptr, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
                        -1, 0);
     if (raw == MAP_FAILED) {
@@ -45,12 +64,14 @@ HostRegion::HostRegion(std::size_t bytes) {
     if (::madvise(data_, size_, MADV_HUGEPAGE) != 0) {
         spdlog::warn("HostRegion: madvise(MADV_HUGEPAGE) failed: {}", std::strerror(errno));
     }
+#endif
 }
 
 HostRegion::~HostRegion() { release(); }
 
 HostRegion::HostRegion(HostRegion&& other) noexcept
-    : data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0)),
+    : data_(std::exchange(other.data_, nullptr)),
+      raw_(std::exchange(other.raw_, nullptr)), size_(std::exchange(other.size_, 0)),
       registered_(std::exchange(other.registered_, false)),
       device_(std::exchange(other.device_, nullptr)), register_seconds_(other.register_seconds_) {}
 
@@ -58,6 +79,7 @@ HostRegion& HostRegion::operator=(HostRegion&& other) noexcept {
     if (this != &other) {
         release();
         data_             = std::exchange(other.data_, nullptr);
+        raw_              = std::exchange(other.raw_, nullptr);
         size_             = std::exchange(other.size_, 0);
         registered_       = std::exchange(other.registered_, false);
         device_           = std::exchange(other.device_, nullptr);
@@ -106,8 +128,15 @@ void HostRegion::unregister() noexcept {
 
 void HostRegion::release() noexcept {
     unregister();
-    if (data_) { ::munmap(data_, size_); }
+    if (data_) {
+#ifdef _WIN32
+        if (raw_) { ::VirtualFree(raw_, 0, MEM_RELEASE); }
+#else
+        ::munmap(data_, size_);
+#endif
+    }
     data_ = nullptr;
+    raw_  = nullptr;
     size_ = 0;
 }
 
@@ -161,6 +190,12 @@ void MappedHostBuffer::release() noexcept {
 }
 
 std::uint64_t mem_available_bytes() {
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (!::GlobalMemoryStatusEx(&status)) { return 0; }
+    return status.ullAvailPhys;
+#else
     std::ifstream in("/proc/meminfo");
     std::string key;
     std::uint64_t value = 0;
@@ -170,6 +205,7 @@ std::uint64_t mem_available_bytes() {
         if (key == "MemAvailable:") { return value * 1024; }
     }
     return 0;
+#endif
 }
 
 } // namespace ingine
