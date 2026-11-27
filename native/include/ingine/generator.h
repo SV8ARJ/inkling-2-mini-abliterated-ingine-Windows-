@@ -95,6 +95,8 @@ struct RuntimeOptions {
   // one, least recently used evicted, all released when a device allocation fails; 0 disables; negative:
   // min(3072, free memory after start-up - 4096), at least 0.
   int park_mb = -1;
+  // Pageable system RAM budget for checkpoints that do not fit in device parking; 0 disables.
+  int park_ram_mb = 0;
   // Image input: load the vision tower (636 MB of the checkpoint, resident) and accept prompts with images.
   bool vision = false;
 };

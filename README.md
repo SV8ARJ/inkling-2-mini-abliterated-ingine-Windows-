@@ -127,6 +127,11 @@ further ones get HTTP 503. `GET /health` and `GET /v1/models` report the state.
 A follow-up request only reads what is new in its conversation. Conversations that take turns (subagents, a
 second client) are kept warm in spare GPU memory, by default up to 3 GiB and never the last 4 GiB that are free
 after start-up (`--park-mb N` sets the budget in MiB, `0` turns it off); they are dropped when memory runs short.
+Optionally, `--park-ram-mb N` enables a separate system RAM budget for checkpoints that do not fit in
+the GPU parking budget. RAM parking is off by default; for example, `--park-ram-mb 8192` permits up to
+8 GiB of pageable host memory. Conversations are still matched by prompt prefix and run one at a time.
+Parking and restoring from RAM uses PCIe and can be slower than GPU parking; older RAM entries are evicted
+when its budget fills. Checkpoints are lost when the server exits.
 
 `POST /v1/chat/completions` takes:
 

@@ -138,6 +138,22 @@ int main() {
                   to_string(ofb.stats.reuse), ofb.stats.reused_tokens, same ? "equal" : "DIFFER");
       ok &= good;
     }
+    // Force the new host tier: no VRAM parking, enough RAM for both prompts.
+    opt.park_mb = 0;
+    opt.park_ram_mb = 2048;
+    gen = make_generator(opt);
+    run(a, 300, greedy);
+    run(b, 300, greedy);
+    const Out host_a = run(fa, 64, greedy);
+    const Out host_b = run(fb, 64, greedy);
+    gen.reset();
+    const bool host_ok = host_a.stats.reuse == Reuse::Parked && host_b.stats.reuse == Reuse::Parked &&
+                         host_a.stats.reused_tokens == int(a.size()) && host_b.stats.reused_tokens == int(b.size()) &&
+                         host_a.tokens == rfa.tokens && host_b.tokens == rfb.tokens;
+    std::printf("%s interleaved conversations restored from RAM (%s)\n",
+                host_ok ? "PASS" : "FAIL", tag);
+    ok &= host_ok;
+    opt.park_ram_mb = 0;
     // memory pressure: a device allocation inside a request (plain decoding's forced-token buffer) fails once
     // while A and B are parked: they are released, the allocation retried, the request completes unchanged; B,
     // released, is prefilled again

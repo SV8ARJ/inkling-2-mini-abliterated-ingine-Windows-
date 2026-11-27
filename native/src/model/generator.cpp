@@ -8,6 +8,7 @@
 
 #include "core/arena.h"
 #include "core/device.h"
+#include "core/host_memory.h"
 #include "kernels/head/head.h"
 #include "model/drafter.h"
 #include "model/prefill.h"
@@ -86,6 +87,10 @@ class EngineGenerator final : public Generator {
     } else {
       park_budget_ = std::size_t(options.park_mb) << 20;
     }
+    if (options.park_ram_mb < 0) throw std::invalid_argument("park_ram_mb must be nonnegative");
+    park_ram_budget_ = std::size_t(options.park_ram_mb) << 20;
+    std::fprintf(stderr, "conversation parking budgets: VRAM %zu MiB, RAM %zu MiB\n",
+                 park_budget_ >> 20, park_ram_budget_ >> 20);
     // parked conversations are best-effort: a device allocation that fails releases them and retries
     release_hook_ = add_release_hook([this] { return release_parked(); });
   }
@@ -352,7 +357,11 @@ class EngineGenerator final : public Generator {
   struct Parked {
     std::vector<std::int32_t> ids, context;
     DeviceBuffer data;
+    HostRegion host;
+    std::size_t bytes = 0;
     std::uint64_t used = 0;
+    bool in_ram() const { return host.data() != nullptr; }
+    char* ptr() { return in_ram() ? reinterpret_cast<char*>(host.data()) : static_cast<char*>(data.p); }
   };
   static constexpr std::size_t kMinParked = 256;  // shorter prompts are cheaper to prefill than to keep
 
@@ -387,10 +396,12 @@ class EngineGenerator final : public Generator {
   // The release hook (core/arena.h): a device allocation failed; drop every parked conversation so that it can
   // be retried. Runs on the allocating thread, i.e. inside a request (the Generator allocates nothing else).
   bool release_parked() {
-    if (parking_ || parked_.empty()) return false;
+    if (parking_ || std::none_of(parked_.begin(), parked_.end(), [](const Parked& p) { return !p.in_ram(); }))
+      return false;
     cudaStreamSynchronize(rt_.stream());  // copies from or into parked buffers may be queued
-    std::fprintf(stderr, "device memory low: released %zu parked conversation(s)\n", parked_.size());
-    parked_.clear();
+    const auto old = parked_.size();
+    std::erase_if(parked_, [](const Parked& p) { return !p.in_ram(); });
+    std::fprintf(stderr, "device memory low: released %zu VRAM parked conversation(s)\n", old - parked_.size());
     return true;
   }
 
@@ -399,7 +410,7 @@ class EngineGenerator final : public Generator {
   // prompt `keep` (if given) stays. Never fails the request: a failed allocation disables parking.
   void park_live(const std::vector<std::int32_t>* keep = nullptr) {
     const std::size_t n = checkpoint_ids_.size();
-    if (park_budget_ == 0 || n < kMinParked) return;
+    if ((park_budget_ == 0 && park_ram_budget_ == 0) || n < kMinParked) return;
     for (Parked& p : parked_)
       if (p.ids == checkpoint_ids_) {
         p.used = ++clock_;
@@ -411,38 +422,75 @@ class EngineGenerator final : public Generator {
       return !kept(p) && p.ids.size() < n && std::equal(p.ids.begin(), p.ids.end(), checkpoint_ids_.begin());
     });
     const ParkLayout l = park_layout(int(n));
-    std::size_t used = 0, kept_bytes = 0;
-    for (const Parked& p : parked_) used += p.data.bytes, kept_bytes += kept(p) ? p.data.bytes : 0;
-    if (kept_bytes + l.bytes > park_budget_) return;
-    while (used + l.bytes > park_budget_) {  // least recently used first
-      auto lru = parked_.end();
-      for (auto it = parked_.begin(); it != parked_.end(); ++it)
-        if (!kept(*it) && (lru == parked_.end() || it->used < lru->used)) lru = it;
-      used -= lru->data.bytes;
-      parked_.erase(lru);
-    }
     Parked p;
-    try {
-      parking_ = true;  // a failure here must not release the parked conversations through the hook
-      p.data = DeviceBuffer(l.bytes);
-      parking_ = false;
-    } catch (const std::exception& e) {
-      parking_ = false;
-      std::fprintf(stderr, "conversation parking disabled: %s\n", e.what());
-      cudaGetLastError();  // the failed allocation is not a sticky error
-      park_budget_ = 0;
-      std::erase_if(parked_, [&](const Parked& q) { return !kept(q); });
-      return;
+    p.bytes = l.bytes;
+    std::size_t vram_used = 0;
+    for (const Parked& q : parked_) if (!q.in_ram()) vram_used += q.bytes;
+    // Prefer free VRAM, then RAM. With RAM disabled retain the original VRAM LRU policy.
+    if (!park_ram_budget_ && l.bytes <= park_budget_) {
+      while (vram_used + l.bytes > park_budget_) {
+        auto lru = parked_.end();
+        for (auto it = parked_.begin(); it != parked_.end(); ++it)
+          if (!it->in_ram() && !kept(*it) && (lru == parked_.end() || it->used < lru->used)) lru = it;
+        if (lru == parked_.end()) break;
+        CUDA_CHECK(cudaStreamSynchronize(rt_.stream()));
+        vram_used -= lru->bytes;
+        parked_.erase(lru);
+      }
     }
-    char* d = static_cast<char*>(p.data.p);
+    if (l.bytes <= park_budget_ && vram_used <= park_budget_ - l.bytes) {
+      try {
+        parking_ = true;
+        p.data = DeviceBuffer(l.bytes);
+        parking_ = false;
+      } catch (const std::exception& e) {
+        parking_ = false;
+        std::fprintf(stderr, "VRAM parking allocation failed: %s\n", e.what());
+        cudaGetLastError();
+      }
+    }
+    if (!p.data.p) {
+      if (l.bytes > park_ram_budget_) return;
+      std::size_t used = 0;
+      for (const Parked& q : parked_) if (q.in_ram()) used += q.host.size();
+      const std::size_t needed = (l.bytes + kHugePageBytes - 1) / kHugePageBytes * kHugePageBytes;
+      if (needed > park_ram_budget_) return;
+      while (used > park_ram_budget_ - needed) {
+        auto lru = parked_.end();
+        for (auto it = parked_.begin(); it != parked_.end(); ++it)
+          if (it->in_ram() && !kept(*it) && (lru == parked_.end() || it->used < lru->used)) lru = it;
+        if (lru == parked_.end()) return;
+        used -= lru->host.size();
+        parked_.erase(lru);
+      }
+      // Avoid forcing the OS into heavy paging even when the configured limit is generous.
+      const std::uint64_t available = mem_available_bytes();
+      constexpr std::uint64_t reserve = 2ull << 30;
+      if (available && (available <= reserve || needed > available - reserve)) {
+        std::fprintf(stderr, "RAM parking skipped: insufficient available system memory\n");
+        return;
+      }
+      try {
+        p.host = HostRegion(l.bytes);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "RAM parking allocation failed: %s\n", e.what());
+        return;
+      }
+    }
+    const auto started = std::chrono::steady_clock::now();
+    char* d = p.ptr();
     const char* c = static_cast<const char*>(checkpoint_.p);
     const cudaStream_t s = rt_.stream();
-    CUDA_CHECK(cudaMemcpyAsync(d, c, checkpoint_drafter_, cudaMemcpyDeviceToDevice, s));
+    const cudaMemcpyKind kind = p.in_ram() ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice;
+    CUDA_CHECK(cudaMemcpyAsync(d, c, checkpoint_drafter_, kind, s));
     for (int i = 0; i < 3 && drafter_; ++i)
       CUDA_CHECK(cudaMemcpyAsync(d + l.drafter_off[i], c + checkpoint_drafter_ + l.drafter[i].offset,
-                                 l.drafter[i].bytes, cudaMemcpyDeviceToDevice, s));
-    CUDA_CHECK(cudaMemcpyAsync(d + l.logits, c + checkpoint_logits_, logits_.bytes, cudaMemcpyDeviceToDevice, s));
+                                 l.drafter[i].bytes, kind, s));
+    CUDA_CHECK(cudaMemcpyAsync(d + l.logits, c + checkpoint_logits_, logits_.bytes, kind, s));
     rt_.save_full_rows(d + l.rows, int(n));
+    if (p.in_ram()) CUDA_CHECK(cudaStreamSynchronize(s));
+    std::fprintf(stderr, "parked conversation: %s, %zu MiB, %zu tokens, %.3fs\n",
+                 p.in_ram() ? "RAM" : "VRAM", l.bytes >> 20, n, seconds_since(started));
     p.ids = checkpoint_ids_;
     if (drafter_) p.context = drafter_->checkpoint_context();
     p.used = ++clock_;
@@ -454,15 +502,20 @@ class EngineGenerator final : public Generator {
   void unpark(Parked& p) {
     const int n = int(p.ids.size());
     const ParkLayout l = park_layout(n);
-    const char* d = static_cast<const char*>(p.data.p);
+    const auto started = std::chrono::steady_clock::now();
+    const char* d = p.ptr();
     char* c = static_cast<char*>(checkpoint_.p);
     const cudaStream_t s = rt_.stream();
-    CUDA_CHECK(cudaMemcpyAsync(c, d, checkpoint_drafter_, cudaMemcpyDeviceToDevice, s));
+    const cudaMemcpyKind kind = p.in_ram() ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToDevice;
+    CUDA_CHECK(cudaMemcpyAsync(c, d, checkpoint_drafter_, kind, s));
     for (int i = 0; i < 3 && drafter_; ++i)
       CUDA_CHECK(cudaMemcpyAsync(c + checkpoint_drafter_ + l.drafter[i].offset, d + l.drafter_off[i],
-                                 l.drafter[i].bytes, cudaMemcpyDeviceToDevice, s));
-    CUDA_CHECK(cudaMemcpyAsync(c + checkpoint_logits_, d + l.logits, logits_.bytes, cudaMemcpyDeviceToDevice, s));
+                                 l.drafter[i].bytes, kind, s));
+    CUDA_CHECK(cudaMemcpyAsync(c + checkpoint_logits_, d + l.logits, logits_.bytes, kind, s));
     rt_.restore_full_rows(d + l.rows, n);
+    if (p.in_ram()) CUDA_CHECK(cudaStreamSynchronize(s));
+    std::fprintf(stderr, "restored conversation: %s, %zu MiB, %d tokens, %.3fs\n",
+                 p.in_ram() ? "RAM" : "VRAM", l.bytes >> 20, n, seconds_since(started));
     if (drafter_) drafter_->adopt_checkpoint(c + checkpoint_drafter_, n, p.context);
     checkpoint_ids_ = p.ids;
     p.used = ++clock_;
@@ -521,6 +574,7 @@ class EngineGenerator final : public Generator {
   std::vector<std::int32_t> tokens_in_state_;
   std::vector<Parked> parked_;
   std::size_t park_budget_ = 0;  // bytes
+  std::size_t park_ram_budget_ = 0;
   std::uint64_t clock_ = 0;      // last use of a parked conversation
   bool parking_ = false;         // park_live is allocating
   int release_hook_ = -1;
