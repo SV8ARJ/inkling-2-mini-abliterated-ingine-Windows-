@@ -236,6 +236,7 @@ void ChatServer::complete(const httplib::Request& req, httplib::Response& res, C
     send_error(res, 503, "server busy: request queue is full");
     return;
   }
+  engine::server_log().info("{}: client={} prompt_tokens={}", job->id, req.remote_addr, job->prompt_ids.size());
   text::StreamParser parser = fmt_.parser(request.prefill_ids, request.stop);
   auto x = std::make_shared<Exchange>(std::move(job), std::move(parser), std::move(request));
 
