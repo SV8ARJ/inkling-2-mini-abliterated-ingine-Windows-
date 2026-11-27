@@ -11,6 +11,7 @@
 #include <spdlog/spdlog.h>
 
 #ifdef _WIN32
+#include "arj_version.h"
 #define NOMINMAX
 #include <windows.h>
 #else
@@ -89,6 +90,12 @@ ingine::model::Sampling generation_defaults(const std::filesystem::path& model_d
 }  // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+  if (argc == 2 && std::string(argv[1]) == "--version") {
+    std::cout << "ingine-serve " << INGINE_ARJ_VERSION << '\n';
+    return 0;
+  }
+#endif
   std::string model_dir, host = "127.0.0.1", ablation, backend = "fast", model_id, log_level = "INFO";
   int port = 8003, max_ctx = 65536, max_queue = 4, max_model_len = 0, park_mb = -1, park_ram_mb = 0;
   bool engine = false, fake = false, dense_fp8 = false, kv_fp8 = false, spec = false, no_vision = false;
@@ -158,6 +165,9 @@ int main(int argc, char** argv) {
     std::cerr << "ingine-serve: error: unknown level: '" << log_level << "'\n";
     return 2;
   }
+#ifdef _WIN32
+  log.info("ingine-serve version {}", INGINE_ARJ_VERSION);
+#endif
 #ifndef _WIN32
   std::signal(SIGPIPE, SIG_IGN);
 #endif

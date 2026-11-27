@@ -12,6 +12,7 @@ results/serve-*.log
 /.venv
 /.cuda-toolkit
 /.cuda-toolkit-win
+/.arj-build-counter
 /models
 /.run
 # tools/publish_hf.py staging (default)
