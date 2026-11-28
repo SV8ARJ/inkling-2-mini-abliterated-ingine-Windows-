@@ -71,3 +71,51 @@ three use the POSIX-only `mkdtemp`, and one uses `arpa/inet.h`. MSVC also
 ignored GCC-specific floating-point oracle flags, so oracle tests are not
 equivalent to an upstream Linux run. The full upstream suite was not validated
 on Windows.
+
+## ARJ-001: approximately one day of server logs
+
+The deployment log covers November 27, 11:18 through November 28, 12:04,
+approximately **24 hours 45 minutes**. It combines ordinary agent use with
+our synthetic long-context, image, parking-pressure and soak tests; it is
+not a controlled benchmark or a pure production workload. Statistics are
+from logged request IDs, with percentiles calculated per request.
+
+- **Requests and operations:** 3,050 accepted requests; 3,045 have a
+  completion summary and all 3,050 have a reuse summary. Of the completed
+  requests, 2,776 ended in tool calls, 268 stopped normally and one reached
+  its length limit. Five accepted requests have no completion summary in this
+  log; their outcome cannot be determined from these summaries alone.
+- **Context and output:** median completed prompt was 109,132 tokens; p90
+  was 207,077 and maximum was 294,489. Median completion was 230 tokens;
+  p90 was 1,344. Prompt totals count repeated conversation history on each
+  request, not unique text.
+- **Reuse:** of 3,050 reuse summaries, 2,409 were `extend`, 368 `parked`,
+  67 `checkpoint` and 206 `none`. Across those summaries, 332.56 million
+  prompt tokens were reused and 9.36 million were newly prefilled: **97.3%
+  token-weighted reuse**. This is not the same as a request hit rate and is
+  influenced by repeated large contexts and synthetic tests.
+- **Prefill:** median newly prefilled tokens per request were 372 (p90
+  2,554). Median reported prefill time was 0.143 s (p90 0.786 s). For
+  `extend` requests the median was 0.121 s; for `parked` requests it was
+  0.739 s, including context-switching work.
+- **RAM parking:** 532 RAM park events and 367 RAM restore events were
+  logged. The median restored checkpoint was 2,318 MiB and 129,105 tokens;
+  median restore time was 0.219 s (p90 0.365 s). These are event statistics,
+  not a measurement of total or peak RAM consumption.
+- **Latency:** median time to first token was 0.143 s (p90 1.167 s);
+  median acceptance-to-completion interval was 0.887 s (p90 4.537 s).
+  These cover mixed prompt and output sizes. Queued time rounded above zero
+  for 245 of 3,045 completed requests; p95 was 0.975 s and the maximum was
+  110.901 s.
+- **Decode:** median reported decode rate was 473.4 tok/s across completed
+  requests; for the 2,354 completions of at least 100 tokens, the median was
+  452.4 tok/s (p90 619.0). These are per-request medians, not aggregate
+  throughput, and differ from the controlled benchmark above.
+- **Images:** 168 request summaries reported images; 69 reported `encoded=1`
+  and 99 `encoded=0`. These describe image processing, not independent
+  correctness checks.
+
+No `ERROR`, `WARN` or `WARNING` entries were detected in the timestamped
+log lines. That does not prove every request succeeded or rule out unlogged
+problems; the log does not contain continuous RAM/VRAM measurements and
+cannot establish absence of memory growth.
