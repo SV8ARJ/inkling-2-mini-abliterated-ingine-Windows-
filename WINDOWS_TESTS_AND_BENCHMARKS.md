@@ -4,6 +4,26 @@ Results recorded November 28, 2026. This is a local Windows port of
 [ingine](https://github.com/satellitedown/inkling-2-mini-abliterated-ingine),
 not an official upstream benchmark.
 
+## Log summary at a glance
+
+`ARJ-001`, November 27–28, approximately 24 hours 45 minutes; mixed agent
+activity and synthetic tests. Medians and p90s are per request unless noted.
+
+| Metric | Result |
+|---|---:|
+| Accepted / completed requests | 3,050 / 3,045 |
+| Completions ending in tool calls | 2,776 |
+| Prompt size, median / p90 | 109,132 / 207,077 tokens |
+| Token-weighted prompt reuse | 97.3% |
+| Time to first token, median / p90 | 0.143 / 1.167 s |
+| Decode rate, median for completions ≥100 tokens | 452.4 tok/s |
+| RAM restores; median / p90 restore time | 367; 0.219 / 0.365 s |
+| Timestamped errors or warnings | 0 detected |
+
+Five accepted requests lack completion summaries; absence of logged errors
+does not establish that every request succeeded. See the log section below
+for definitions and limitations.
+
 ## Configuration
 
 - GPU: NVIDIA GeForce RTX 5090, 32,607 MiB reported; driver 621.40.
