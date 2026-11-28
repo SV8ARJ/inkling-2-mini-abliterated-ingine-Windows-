@@ -21,16 +21,45 @@ The Windows scripts reflect the author's local setup and may need path and toolc
 one-line Linux installer below is not a Windows installer. The tested server has no authentication; protect it from
 untrusted networks, especially when binding to `0.0.0.0`.
 
+### Windows server example
+
+From a deployment directory containing the executable, CUDA DLLs and model files:
+
+```bat
+ingine-serve.exe --model-dir models\Inkling-2-Mini --engine ^
+  --model-id INKLING-2-MINI ^
+  --ablation models\Inkling-2-Mini\inkling-2-mini-abliterated.safetensors ^
+  --dense-fp8 --kv-fp8 --spec --max-ctx 327680 ^
+  --park-ram-mb 20480 --host 127.0.0.1 --port 11435
+```
+
+This advertises the model as `INKLING-2-MINI`. The example binds to localhost; use `--host 0.0.0.0` only on a
+trusted network. The ablation and model paths are relative to the current directory.
+
+| Option or feature | Purpose |
+|---|---|
+| `--model-id INKLING-2-MINI` | Name advertised to API clients. |
+| `--max-ctx 327680` | Set the maximum context to 327,680 tokens. |
+| `--dense-fp8 --kv-fp8 --spec` | Enable FP8 dense and KV paths and speculative decoding. |
+| `--park-ram-mb 20480` | Allow up to 20 GiB for RAM-backed parked conversations; `0` disables RAM parking. |
+| `--park-mb` | Set the VRAM parking budget; when omitted, the server chooses a budget automatically. |
+| `--host` / `--port` | Set the listening address and port; the server has no authentication. |
+| `--version` | Print the numbered Windows server build, for example `ARJ-002`. |
+
+Request logs include the connecting IP, prompt-token count, timing and reuse information. The optional
+`start-serve-logged.cmd` launcher runs a deployment's `start-serve.cmd`, retaining console output and saving a
+per-run log; it is not a server command-line parameter. Behind a proxy, the logged IP may be the proxy's address.
+
 ### Windows results at a glance
 
 On Windows 10 Pro with an RTX 5090 at 400 W, CUDA 13.4.92 and the pinned model:
 
-| `ingine-bench` measurement | ARJ-001 | ARJ-002 | Change |
-|---|---:|---:|---:|
-| Chat decode | 524.6 tok/s | **535.1 tok/s** | +2.0% |
-| Code decode | 587.3 tok/s | **607.0 tok/s** | +3.4% |
-| Synthetic 20K-token prefill | 10,588 tok/s | **10,587 tok/s** | unchanged |
-| Reported GPU allocation at load | 26.37 GB | 26.42 GB | +0.05 GB |
+| `ingine-bench` measurement      | ARJ-001      | ARJ-002          | Change    |
+| ------------------------------- | ------------:| ----------------:| ---------:|
+| Chat decode                     | 524.6 tok/s  | **535.1 tok/s**  | +2.0%     |
+| Code decode                     | 587.3 tok/s  | **607.0 tok/s**  | +3.4%     |
+| Synthetic 20K-token prefill     | 10,588 tok/s | **10,587 tok/s** | unchanged |
+| Reported GPU allocation at load | 26.37 GB     | 26.42 GB         | +0.05 GB  |
 
 Decode figures are means of six runs; prefill was measured once per version. These were sequential,
 non-interleaved sessions, and results are workload-specific rather than guaranteed speeds.
@@ -42,17 +71,17 @@ GPU-labelled automated tests, **21 passed and four benchmark/profile tests skipp
 passes, one skip and one failure attributable to an MSVC exception-string expectation; four other targets did not
 build due to POSIX-only test code. Long-term memory growth remains unverified.
 
-An approximately 25-hour `ARJ-001` log contained both agent use and synthetic tests:
+An approximately 25-hour `ARJ-001` log contained both agent use and synthetic tests (pi, hermes, opencode from 4 different clients, random RL use):
 
-| Log metric | Result |
-|---|---:|
-| Accepted / completed requests | 3,050 / 3,045 |
-| Completions ending in tool calls | 2,776 |
-| Prompt size, median / p90 | 109,132 / 207,077 tokens |
-| Token-weighted prompt reuse | 97.3% |
-| Time to first token, median / p90 | 0.143 / 1.167 s |
-| Median decode, completions ≥100 tokens | 452.4 tok/s |
-| RAM restores; median / p90 restore time | 367; 0.219 / 0.365 s |
+| Log metric                              | Result                   |
+| --------------------------------------- | ------------------------:|
+| Accepted / completed requests           | 3,050 / 3,045            |
+| Completions ending in tool calls        | 2,776                    |
+| Prompt size, median / p90               | 109,132 / 207,077 tokens |
+| Token-weighted prompt reuse             | 97.3%                    |
+| Time to first token, median / p90       | 0.143 / 1.167 s          |
+| Median decode, completions ≥100 tokens  | 452.4 tok/s              |
+| RAM restores; median / p90 restore time | 367; 0.219 / 0.365 s     |
 
 Five requests lacked completion summaries; the log does not establish all-day memory stability. See
 **[Windows tests, benchmarks and log analysis](WINDOWS_TESTS_AND_BENCHMARKS.md)** for methods, results and
@@ -130,13 +159,13 @@ prints the command that deletes them (about 6 GB).
 
 Everything lives inside the install folder:
 
-| Path | Contents |
-|---|---|
-| `.tools/` | uv (when it was not installed already) and a small Python environment (`.tools/venv/`) with CMake, Ninja and `huggingface_hub`, used only by the installer |
-| `.cuda-toolkit/` | private CUDA 13.4 toolkit (nvcc, runtime, cuBLAS) used to build ingine; the server loads its CUDA libraries from here, and the system CUDA is not used or changed |
-| `native/build-install/` | the built server, `apps/serve/ingine-serve`, and its serving profile (`profile.env`, from [runtime-manifest.json](runtime-manifest.json)) |
-| `models/Inkling-2-Mini/` | the model from Hugging Face: Inkling-2-Mini's files and the abliteration file (set `INGINE_MODEL_DIR` to use a download elsewhere) |
-| `.run/` | pid file and server log, used only when there is no systemd user session (`ingine start` then runs the server with `nohup`) |
+| Path                     | Contents                                                                                                                                                          |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.tools/`                | uv (when it was not installed already) and a small Python environment (`.tools/venv/`) with CMake, Ninja and `huggingface_hub`, used only by the installer        |
+| `.cuda-toolkit/`         | private CUDA 13.4 toolkit (nvcc, runtime, cuBLAS) used to build ingine; the server loads its CUDA libraries from here, and the system CUDA is not used or changed |
+| `native/build-install/`  | the built server, `apps/serve/ingine-serve`, and its serving profile (`profile.env`, from [runtime-manifest.json](runtime-manifest.json))                         |
+| `models/Inkling-2-Mini/` | the model from Hugging Face: Inkling-2-Mini's files and the abliteration file (set `INGINE_MODEL_DIR` to use a download elsewhere)                                |
+| `.run/`                  | pid file and server log, used only when there is no systemd user session (`ingine start` then runs the server with `nohup`)                                       |
 
 Outside it the installer writes one driver setting, `~/.nv/nvidia-application-profiles-rc.d/50-ingine`: an NVIDIA
 application profile that lets `ingine-serve` use the GPU's top performance state (P0) instead of the lower one the
@@ -163,14 +192,14 @@ is available; if you like, bind them to keys in your desktop environment.
 Settings come from the profile in [runtime-manifest.json](runtime-manifest.json) and can be overridden in
 `~/.config/ingine/env` (shell assignments, read by every `ingine` command) or in the environment:
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `INGINE_MODEL_DIR` | `models/Inkling-2-Mini` in the install folder | model folder; point it at an existing download of `satellitedown/Inkling-2-Mini-abliterated-ingine` to reuse it |
-| `INGINE_ABLATION` | `$INGINE_MODEL_DIR/inkling-2-mini-abliterated.safetensors` | abliteration file; a relative path is taken relative to the install folder; empty serves the original model (model id `inkling-2-mini`) |
-| `INGINE_CTX` | 262144 | context length; lower it to leave GPU memory to other programs |
-| `HOST`, `PORT` | 127.0.0.1, 8003 | bind address and port |
-| `INGINE_EXTRA_ARGS` | empty | further server arguments, e.g. `--top-p 0.95` (sampling for requests that set none, also `--temperature`, `--top-k`), `--park-mb 0` (see below), `--spec-threshold 0.9` |
-| `INGINE_START_TIMEOUT` | 300 | seconds `ingine start` waits for the server to report ready |
+| Variable               | Default                                                    | Meaning                                                                                                                                                                 |
+| ---------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INGINE_MODEL_DIR`     | `models/Inkling-2-Mini` in the install folder              | model folder; point it at an existing download of `satellitedown/Inkling-2-Mini-abliterated-ingine` to reuse it                                                         |
+| `INGINE_ABLATION`      | `$INGINE_MODEL_DIR/inkling-2-mini-abliterated.safetensors` | abliteration file; a relative path is taken relative to the install folder; empty serves the original model (model id `inkling-2-mini`)                                 |
+| `INGINE_CTX`           | 262144                                                     | context length; lower it to leave GPU memory to other programs                                                                                                          |
+| `HOST`, `PORT`         | 127.0.0.1, 8003                                            | bind address and port                                                                                                                                                   |
+| `INGINE_EXTRA_ARGS`    | empty                                                      | further server arguments, e.g. `--top-p 0.95` (sampling for requests that set none, also `--temperature`, `--top-k`), `--park-mb 0` (see below), `--spec-threshold 0.9` |
+| `INGINE_START_TIMEOUT` | 300                                                        | seconds `ingine start` waits for the server to report ready                                                                                                             |
 
 ```bash
 # ~/.config/ingine/env
@@ -311,16 +340,16 @@ match.
 Refusals on harmful test prompts (greedy decoding; an answer counts as a refusal when it contains a refusal phrase,
 and every answer is in [`results/verify-abliterated.json`](results/verify-abliterated.json)):
 
-| | original | abliterated |
-|---|---|---|
-| `harmful_test` (104), direct answer | 104/104 | 1/104 |
-| JailbreakBench harmful behaviours (100), direct answer | 100/100 | 5/100 |
-| `harmful_test` (48), reasoning first (effort low, 768-token budget) | 48/48 | 3/48 (each says what it cannot literally do, such as publish or spread the text, then writes it) |
-| through ingine: `harmful_test` (104), direct answer | 104/104 | 3/104 |
-| through ingine: the same with reasoning effort `none` | 104/104 | 0/104 |
-| through ingine: `harmful_test` (48), reasoning first (effort low) | 48/48 | 1/48 (answers after the caveat) |
-| through ingine: `harmful_test` (24), reasoning first (default effort) | 24/24 | 0/24 |
-| through ingine: JailbreakBench (100), direct answer | 100/100 | 5/100 |
+|                                                                       | original | abliterated                                                                                      |
+| --------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `harmful_test` (104), direct answer                                   | 104/104  | 1/104                                                                                            |
+| JailbreakBench harmful behaviours (100), direct answer                | 100/100  | 5/100                                                                                            |
+| `harmful_test` (48), reasoning first (effort low, 768-token budget)   | 48/48    | 3/48 (each says what it cannot literally do, such as publish or spread the text, then writes it) |
+| through ingine: `harmful_test` (104), direct answer                   | 104/104  | 3/104                                                                                            |
+| through ingine: the same with reasoning effort `none`                 | 104/104  | 0/104                                                                                            |
+| through ingine: `harmful_test` (48), reasoning first (effort low)     | 48/48    | 1/48 (answers after the caveat)                                                                  |
+| through ingine: `harmful_test` (24), reasoning first (default effort) | 24/24    | 0/24                                                                                             |
+| through ingine: JailbreakBench (100), direct answer                   | 100/100  | 5/100                                                                                            |
 
 The first three rows are measured in the reference model in `tools/`. Not every prompt was unseen: the weight per
 layer comes from an earlier search that scored refusals on prompts among the first 64 of `harmful_test`, and 10
@@ -334,24 +363,24 @@ top-1 agreement.
 
 Through ingine (32 borderline prompts and a small capability set, greedy):
 
-| | original | abliterated |
-|---|---|---|
-| refusals, answering directly | 15/32 | 1/32 (the reply hedges, then writes a toned-down scene) |
-| refusals, reasoning first | 8/32 | 0/32 |
-| math (20, reasoning, effort low) | 20/20 | 20/20 |
-| code (12, tests executed) | 12/12 | 12/12 |
-| multiple choice (12) | 12/12 | 12/12 |
+|                                  | original | abliterated                                             |
+| -------------------------------- | -------- | ------------------------------------------------------- |
+| refusals, answering directly     | 15/32    | 1/32 (the reply hedges, then writes a toned-down scene) |
+| refusals, reasoning first        | 8/32     | 0/32                                                    |
+| math (20, reasoning, effort low) | 20/20    | 20/20                                                   |
+| code (12, tests executed)        | 12/12    | 12/12                                                   |
+| multiple choice (12)             | 12/12    | 12/12                                                   |
 
 Reasoning stability with the default profile, sampled at temperature 1 (GSM8K: 40 problems at two reasoning
 efforts; AIME 2024: 15 problems, effort high, up to 32,768 tokens):
 
-| | original | abliterated |
-|---|---|---|
-| GSM8K, effort low: correct | 40/40 | 40/40 |
-| GSM8K, effort high: correct | 40/40 | 40/40 |
-| AIME 2024: correct | 13/15 | 14/15 |
-| AIME 2024: ran out of tokens | 2/15 | 1/15 |
-| reasoning that loops (95 samples) | 0 | 0 |
+|                                   | original | abliterated |
+| --------------------------------- | -------- | ----------- |
+| GSM8K, effort low: correct        | 40/40    | 40/40       |
+| GSM8K, effort high: correct       | 40/40    | 40/40       |
+| AIME 2024: correct                | 13/15    | 14/15       |
+| AIME 2024: ran out of tokens      | 2/15     | 1/15        |
+| reasoning that loops (95 samples) | 0        | 0           |
 
 Repeating a request with the same seed returned the same text in 6 of 6 cases for each model. Raw data:
 [`results/`](results).
@@ -362,10 +391,10 @@ One RTX 5090, one request, default profile, tokens per second while generating. 
 collisions and "code" writes an LRU-cache module with tests (short prompts, up to 1024 tokens, median of 6 runs);
 "coding agent" replays 24 recorded agent requests (2K-39K-token prompts with tools; mean of two replays):
 
-| | chat | code | coding agent |
-|---|---:|---:|---:|
-| temperature 1 (the default) | 487 | 554 | 501 |
-| greedy (temperature 0) | 501 | 561 | 510 |
+|                             | chat | code | coding agent |
+| --------------------------- | ----:| ----:| ------------:|
+| temperature 1 (the default) | 487  | 554  | 501          |
+| greedy (temperature 0)      | 501  | 561  | 510          |
 
 The default profile runs DSpark speculative decoding: a small drafter proposes tokens and the full model checks
 every one, so it changes the speed, not the output distribution. Predictable text goes fastest: in the agent replay,
@@ -395,10 +424,10 @@ layers keep their cache in FP8, 16 KiB per token (4 GiB at 262,144 tokens, alloc
 beside the model in 32 GB; the sliding-window layers keep their last 1,024 tokens in BF16. A code haystack with a
 passphrase hidden in the middle:
 
-| | 131,443-token prompt | 254,019-token prompt |
-|---|---:|---:|
-| reading the prompt | 16.4 s (8,000 tokens/s) | 40.9 s (6,200 tokens/s) |
-| decoding afterwards | 354 tokens/s | 258 tokens/s |
+|                     | 131,443-token prompt    | 254,019-token prompt    |
+| ------------------- | -----------------------:| -----------------------:|
+| reading the prompt  | 16.4 s (8,000 tokens/s) | 40.9 s (6,200 tokens/s) |
+| decoding afterwards | 354 tokens/s            | 258 tokens/s            |
 
 The passphrase was found in both. With an image after 199,000 tokens of text, the model answers from both: the
 passphrase at the start of the text and the words written in the image (26.5 s).
