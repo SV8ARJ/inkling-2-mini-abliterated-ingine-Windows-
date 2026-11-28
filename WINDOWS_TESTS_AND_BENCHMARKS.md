@@ -26,7 +26,7 @@ for definitions and limitations.
 
 ## Configuration
 
-- GPU: NVIDIA GeForce RTX 5090, 32,607 MiB reported; driver 621.40.
+- GPU: NVIDIA GeForce RTX 5090, 32,607 MiB reported; driver 621.40. Power capped at 400 W using MSI Afterburner.
 - CPU: Intel Core i7-11700K; system RAM: approximately 80 GiB.
 - OS: Windows 10 Pro 22H2 (build 19045); CUDA toolkit 13.4.92; MSVC 19.44.
 - Model: Inkling-2-Mini, pinned revision `cea73d67cd0e424c14c8b5cd276a9a2c2a5d7cbd`, with the project's ablation file.
