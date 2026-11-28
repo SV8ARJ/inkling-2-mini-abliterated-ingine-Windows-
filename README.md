@@ -1,3 +1,49 @@
+# Windows CUDA fork
+
+This fork extends [satellitedown's ingine](https://github.com/satellitedown/inkling-2-mini-abliterated-ingine)
+with a Windows build and deployment for an RTX 5090. The original project's README follows below; its Linux installer,
+commands and performance figures describe upstream and should not be assumed to apply to Windows.
+
+**Our tests used an RTX 5090 capped at 400 W with MSI Afterburner.**
+
+### What this fork adds
+
+- A Windows/MSVC build using a private CUDA 13.4 toolkit, plus Windows launcher scripts and a portable model-download lock.
+- Optional RAM-backed conversation parking (`--park-ram-mb`) alongside VRAM parking, with prefix-based restore and
+  least-recently-used eviction. Requests still run one at a time.
+- Server build identification (`ARJ-001`, `ARJ-002`, ...), request IP and prompt-token logging, and a launcher that
+  keeps console output while saving a per-run log.
+- A tested configuration with **327,680 tokens of context**, FP8 dense and KV, DSpark speculative decoding, image
+  input, and OpenAI-compatible **Chat Completions** (`/v1/chat/completions`), including tool calls. The separate
+  `/v1/responses` endpoint is not implemented.
+
+The Windows scripts reflect the author's local setup and may need path and toolchain adjustments; the upstream
+one-line Linux installer below is not a Windows installer. The tested server has no authentication; protect it from
+untrusted networks, especially when binding to `0.0.0.0`.
+
+### Windows results at a glance
+
+On Windows 10 Pro with an RTX 5090 at 400 W, CUDA 13.4.92 and the pinned model, six-run `ingine-bench` measurements
+for `ARJ-002` reported **535.1 tok/s chat decode** and **607.0 tok/s code decode**; a single synthetic 20K-token
+prefill measured **10,587 tok/s**. In sequential, non-interleaved comparisons, chat and code decode were 2.0% and
+3.4% faster than `ARJ-001`, respectively. These are workload-specific measurements, not guaranteed speeds.
+
+Two distinct 294,460-token needle tests returned the correct answers; alternating follow-ups restored their
+294,460-token prefixes from RAM and prefilled 29 tokens each. Further checks covered 98K-token retrieval with
+distractors, image reuse, tool calls, parking under RAM pressure and a 30-request soak. Of the available Windows
+GPU-labelled automated tests, **21 passed and four benchmark/profile tests skipped**. The CPU subset had seven
+passes, one skip and one failure attributable to an MSVC exception-string expectation; four other targets did not
+build due to POSIX-only test code. Long-term memory growth remains unverified.
+
+An approximately 25-hour `ARJ-001` log containing both agent use and synthetic tests recorded 3,050 accepted
+requests and 97.3% token-weighted prompt reuse. Five requests lacked completion summaries. See
+**[Windows tests, benchmarks and log analysis](WINDOWS_TESTS_AND_BENCHMARKS.md)** for methods, results and
+limitations.
+
+---
+
+# Original upstream README
+
 # Inkling-2-Mini abliterated: ingine
 
 An abliterated [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) served
