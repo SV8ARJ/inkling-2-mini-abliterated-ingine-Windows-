@@ -23,10 +23,17 @@ untrusted networks, especially when binding to `0.0.0.0`.
 
 ### Windows results at a glance
 
-On Windows 10 Pro with an RTX 5090 at 400 W, CUDA 13.4.92 and the pinned model, six-run `ingine-bench` measurements
-for `ARJ-002` reported **535.1 tok/s chat decode** and **607.0 tok/s code decode**; a single synthetic 20K-token
-prefill measured **10,587 tok/s**. In sequential, non-interleaved comparisons, chat and code decode were 2.0% and
-3.4% faster than `ARJ-001`, respectively. These are workload-specific measurements, not guaranteed speeds.
+On Windows 10 Pro with an RTX 5090 at 400 W, CUDA 13.4.92 and the pinned model:
+
+| `ingine-bench` measurement | ARJ-001 | ARJ-002 | Change |
+|---|---:|---:|---:|
+| Chat decode | 524.6 tok/s | **535.1 tok/s** | +2.0% |
+| Code decode | 587.3 tok/s | **607.0 tok/s** | +3.4% |
+| Synthetic 20K-token prefill | 10,588 tok/s | **10,587 tok/s** | unchanged |
+| Reported GPU allocation at load | 26.37 GB | 26.42 GB | +0.05 GB |
+
+Decode figures are means of six runs; prefill was measured once per version. These were sequential,
+non-interleaved sessions, and results are workload-specific rather than guaranteed speeds.
 
 Two distinct 294,460-token needle tests returned the correct answers; alternating follow-ups restored their
 294,460-token prefixes from RAM and prefilled 29 tokens each. Further checks covered 98K-token retrieval with
@@ -35,8 +42,19 @@ GPU-labelled automated tests, **21 passed and four benchmark/profile tests skipp
 passes, one skip and one failure attributable to an MSVC exception-string expectation; four other targets did not
 build due to POSIX-only test code. Long-term memory growth remains unverified.
 
-An approximately 25-hour `ARJ-001` log containing both agent use and synthetic tests recorded 3,050 accepted
-requests and 97.3% token-weighted prompt reuse. Five requests lacked completion summaries. See
+An approximately 25-hour `ARJ-001` log contained both agent use and synthetic tests:
+
+| Log metric | Result |
+|---|---:|
+| Accepted / completed requests | 3,050 / 3,045 |
+| Completions ending in tool calls | 2,776 |
+| Prompt size, median / p90 | 109,132 / 207,077 tokens |
+| Token-weighted prompt reuse | 97.3% |
+| Time to first token, median / p90 | 0.143 / 1.167 s |
+| Median decode, completions ≥100 tokens | 452.4 tok/s |
+| RAM restores; median / p90 restore time | 367; 0.219 / 0.365 s |
+
+Five requests lacked completion summaries; the log does not establish all-day memory stability. See
 **[Windows tests, benchmarks and log analysis](WINDOWS_TESTS_AND_BENCHMARKS.md)** for methods, results and
 limitations.
 
