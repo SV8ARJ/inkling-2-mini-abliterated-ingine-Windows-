@@ -21,7 +21,7 @@ The Windows scripts reflect the author's local setup and may need path and toolc
 one-line Linux installer below is not a Windows installer. The tested server has no authentication; protect it from
 untrusted networks, especially when binding to `0.0.0.0`.
 
-### Windows server example
+### Windows server example with 20Gb RAM for parked conversations.
 
 From a deployment directory containing the executable, CUDA DLLs and model files:
 
@@ -36,15 +36,15 @@ ingine-serve.exe --model-dir models\Inkling-2-Mini --engine ^
 This advertises the model as `INKLING-2-MINI`. The example binds to localhost; use `--host 0.0.0.0` only on a
 trusted network. The ablation and model paths are relative to the current directory.
 
-| Option or feature | Purpose |
-|---|---|
-| `--model-id INKLING-2-MINI` | Name advertised to API clients. |
-| `--max-ctx 327680` | Set the maximum context to 327,680 tokens. |
-| `--dense-fp8 --kv-fp8 --spec` | Enable FP8 dense and KV paths and speculative decoding. |
-| `--park-ram-mb 20480` | Allow up to 20 GiB for RAM-backed parked conversations; `0` disables RAM parking. |
-| `--park-mb` | Set the VRAM parking budget; when omitted, the server chooses a budget automatically. |
-| `--host` / `--port` | Set the listening address and port; the server has no authentication. |
-| `--version` | Print the numbered Windows server build, for example `ARJ-002`. |
+| Option or feature             | Purpose                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| `--model-id INKLING-2-MINI`   | Name advertised to API clients.                                                       |
+| `--max-ctx 327680`            | Set the maximum context to 327,680 tokens.                                            |
+| `--dense-fp8 --kv-fp8 --spec` | Enable FP8 dense and KV paths and speculative decoding.                               |
+| `--park-ram-mb 20480`         | Allow up to 20 GiB for RAM-backed parked conversations; `0` disables RAM parking.     |
+| `--park-mb`                   | Set the VRAM parking budget; when omitted, the server chooses a budget automatically. |
+| `--host` / `--port`           | Set the listening address and port; the server has no authentication.                 |
+| `--version`                   | Print the numbered Windows server build, for example `ARJ-002`.                       |
 
 Request logs include the connecting IP, prompt-token count, timing and reuse information. The optional
 `start-serve-logged.cmd` launcher runs a deployment's `start-serve.cmd`, retaining console output and saving a
