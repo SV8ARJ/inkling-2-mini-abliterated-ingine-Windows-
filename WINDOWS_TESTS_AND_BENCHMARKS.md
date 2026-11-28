@@ -1,5 +1,7 @@
 # Windows CUDA: tests and benchmarks
 
+**GPU power limit: 400 W, capped using MSI Afterburner.**
+
 Results recorded November 28, 2026. This is a local Windows port of
 [ingine](https://github.com/satellitedown/inkling-2-mini-abliterated-ingine),
 not an official upstream benchmark.
