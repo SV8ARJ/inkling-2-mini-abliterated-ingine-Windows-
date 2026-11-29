@@ -459,16 +459,17 @@ RenderedPrompt ChatFormat::render(const Json& messages, const Json& tools, const
 }
 
 StreamParser ChatFormat::parser(std::span<const int32_t> prefill_ids, std::vector<std::string> stop,
-                                std::function<std::string()> id_factory) const {
-  StreamParser p(data_, std::move(stop), std::move(id_factory));
+                                std::function<std::string()> id_factory, bool forbid_thinking) const {
+  StreamParser p(data_, std::move(stop), std::move(id_factory), forbid_thinking);
   for (const int32_t t : prefill_ids) p.feed(t);
   p.num_tokens_ = 0;  // count generated tokens only
   return p;
 }
 
 Completion ChatFormat::parse(std::span<const int32_t> ids, std::span<const int32_t> prefill_ids,
-                             std::vector<std::string> stop, std::function<std::string()> id_factory) const {
-  StreamParser p = parser(prefill_ids, std::move(stop), std::move(id_factory));
+                             std::vector<std::string> stop, std::function<std::string()> id_factory,
+                             bool forbid_thinking) const {
+  StreamParser p = parser(prefill_ids, std::move(stop), std::move(id_factory), forbid_thinking);
   for (const int32_t t : ids) {
     if (p.finished()) break;
     p.feed(t);
@@ -480,8 +481,10 @@ Completion ChatFormat::parse(std::span<const int32_t> ids, std::span<const int32
 // ---- StreamParser ---------------------------------------------------------------------------------------------
 
 StreamParser::StreamParser(std::shared_ptr<const detail::FormatData> fmt, std::vector<std::string> stop,
-                           std::function<std::string()> id_factory)
-    : fmt_(std::move(fmt)), new_id_(id_factory ? std::move(id_factory) : std::function<std::string()>(random_call_id)) {
+                           std::function<std::string()> id_factory, bool forbid_thinking)
+    : fmt_(std::move(fmt)),
+      new_id_(id_factory ? std::move(id_factory) : std::function<std::string()>(random_call_id)),
+      forbid_thinking_(forbid_thinking) {
   std::size_t longest = 1;
   bool any = false;
   for (auto& s : stop) {
@@ -495,7 +498,7 @@ StreamParser::StreamParser(std::shared_ptr<const detail::FormatData> fmt, std::v
 }
 
 Completion StreamParser::result() const {
-  return Completion{reasoning_, content_, tool_calls_, finish_reason_};
+  return Completion{reasoning_, content_, tool_calls_, finish_reason_, error_};
 }
 
 std::string StreamParser::decode(std::span<const int32_t> ids) const { return fmt_->tokenizer.decode_lossy(ids); }
@@ -511,6 +514,14 @@ std::vector<Delta> StreamParser::feed(int32_t tok) {
     return out;
   }
   if (const auto kind = fmt.content_kind.find(tok); kind != fmt.content_kind.end()) {
+    const auto next_kind = static_cast<Kind>(kind->second);
+    if (next_kind == Kind::Thinking && forbid_thinking_) {
+      end_body(out);
+      header_ids_.clear();
+      header_.clear();
+      error_ = "model entered forbidden thinking channel while enable_thinking is false";
+      return out;
+    }
     if (state_ == State::Body) {
       end_body(out);  // missing <|end_message|>: keep the header, start a new body
     } else if (state_ == State::Header) {
@@ -519,7 +530,7 @@ std::vector<Delta> StreamParser::feed(int32_t tok) {
       header_.clear();
     }
     header_ids_.clear();
-    begin_body(static_cast<Kind>(kind->second));
+    begin_body(next_kind);
     return out;
   }
   if (fmt.tokenizer.is_special(tok)) {
@@ -546,7 +557,7 @@ std::vector<Delta> StreamParser::feed(int32_t tok) {
 
 std::vector<Delta> StreamParser::finish() {
   std::vector<Delta> out;
-  if (finish_reason_) return out;
+  if (finish_reason_ || error_) return out;
   if (!(saw_stop_token_ || stopped_by_string_)) end_body(out);
   if (stopped_by_string_) {
     finish_reason_ = "stop";

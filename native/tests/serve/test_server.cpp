@@ -432,6 +432,37 @@ void test_thinking_controls() {
   CHECK(s->gen->calls().back().prompt_ids == render(MSGS, "none", false).ids);
 }
 
+void test_forbidden_thinking_channel() {
+  const std::string reply =
+      "{\"a\":1}<|end_message|><|message_model|><|content_thinking|>second thoughts<|end_message|>"
+      "<|message_model|><|content_text|>{\"a\":2}<|end_message|><|content_model_end_sampling|>";
+  auto s = serve(reply, 0.002);
+  // Non-streaming: HTTP 500 error body, never 200 OK with concatenated or partial JSON.
+  Chat r = chat(s->port(), {{"chat_template_kwargs", {{"enable_thinking", false}}}});
+  CHECK(r.status == 500);
+  CHECK(r.body["error"]["type"] == "server_error" && r.body["error"]["code"] == 500);
+  CHECK(r.body["error"]["message"].get<std::string>().find("forbidden thinking channel") != std::string::npos);
+
+  // Streaming: zero reasoning_content, zero second block, no finish_reason:"stop", SSE error before [DONE].
+  Chat sr = chat(s->port(), {{"chat_template_kwargs", {{"enable_thinking", false}}}, {"stream", true}});
+  CHECK(sr.status == 200 && sr.body.size() >= 2 && sr.body.back() == "[DONE]");
+  const Json& err_ev = sr.body[sr.body.size() - 2];
+  CHECK(err_ev.contains("error") &&
+        err_ev["error"]["message"].get<std::string>().find("forbidden thinking channel") != std::string::npos);
+  std::string content;
+  for (size_t i = 0; i + 2 < sr.body.size(); ++i) {
+    const Json& ev = sr.body[i];
+    if (!ev.contains("choices") || ev["choices"].empty()) continue;
+    const Json& ch = ev["choices"][0];
+    CHECK(ch["finish_reason"].is_null());
+    const Json& delta = ch["delta"];
+    CHECK(!delta.contains("reasoning_content"));
+    if (delta.contains("content") && delta["content"].is_string()) content += delta["content"].get<std::string>();
+  }
+  CHECK(content == "{\"a\":1}");
+  wait_for([&] { return !health(s->port())["running"].get<bool>(); });
+}
+
 void test_sampling_and_max_tokens() {
   auto s = serve();
   Chat r = chat(s->port(), {{"temperature", 0.6}, {"top_p", 0.95}, {"top_k", 20}, {"seed", 7}, {"max_tokens", 5}});
@@ -841,6 +872,7 @@ int main() {
       {"tool_call_streaming", test_tool_call_streaming},
       {"tool_round_trip_prompt", test_tool_round_trip_prompt},
       {"thinking_controls", test_thinking_controls},
+      {"forbidden_thinking_channel", test_forbidden_thinking_channel},
       {"sampling_and_max_tokens", test_sampling_and_max_tokens},
       {"sampling_defaults", test_sampling_defaults},
       {"context_limit", test_context_limit},
