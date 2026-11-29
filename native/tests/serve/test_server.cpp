@@ -426,6 +426,10 @@ void test_thinking_controls() {
   CHECK(s->gen->calls().back().prompt_ids == render(MSGS, "max").ids);
   chat(s->port(), {{"chat_template_kwargs", {{"reasoning_effort", "low"}}}});
   CHECK(s->gen->calls().back().prompt_ids == render(MSGS, "low").ids);
+  // Omitted reasoning_effort with enable_thinking:false defaults to effort "none" (Thinking effort level: 0).
+  Chat r0 = chat(s->port(), {{"chat_template_kwargs", {{"enable_thinking", false}}}});
+  CHECK(r0.status == 200);
+  CHECK(s->gen->calls().back().prompt_ids == render(MSGS, "none", false).ids);
 }
 
 void test_sampling_and_max_tokens() {
