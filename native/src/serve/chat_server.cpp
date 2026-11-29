@@ -82,12 +82,13 @@ void pump(Exchange& x, const std::function<bool()>& gone, const std::function<vo
       if (x.parser.finished()) x.job->cancel();  // stop string / stop token: nothing more to generate
     }
     if (batch.failure) x.failure = std::move(batch.failure);
+    if (x.parser.error() && !x.failure) x.failure = x.parser.error();
     if (x.parser.finished() || batch.end) {
       std::vector<text::Delta> d = x.parser.finish();
       deltas.insert(deltas.end(), std::make_move_iterator(d.begin()), std::make_move_iterator(d.end()));
     }
     if (!deltas.empty()) emit(deltas);
-    if (x.parser.finish_reason()) break;
+    if (x.parser.finish_reason() || x.parser.error()) break;
   }
 }
 
@@ -236,7 +237,7 @@ void ChatServer::complete(const httplib::Request& req, httplib::Response& res, C
     send_error(res, 503, "server busy: request queue is full");
     return;
   }
-  text::StreamParser parser = fmt_.parser(request.prefill_ids, request.stop);
+  text::StreamParser parser = fmt_.parser(request.prefill_ids, request.stop, {}, request.forbid_thinking);
   auto x = std::make_shared<Exchange>(std::move(job), std::move(parser), std::move(request));
 
   if (!x->req.stream) {
