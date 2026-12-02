@@ -51,7 +51,7 @@ void reset_state(State& state, cudaStream_t stream);
 // ---- fast.FastDecoder
 class Decoder {
  public:
-  Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl = true, int loop_passes = PASSES);
+  Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl = true);
   ~Decoder();
   Decoder(const Decoder&) = delete;
   Decoder& operator=(const Decoder&) = delete;
@@ -68,7 +68,6 @@ class Decoder {
   const Ablation& abl_;
   State& st_;
   bool pdl_;
-  int loop_passes_;
   DeviceBuffer attn_ws_;  // attn workspace for up to 8 rows (zeroed once)
   std::map<std::vector<const float*>, DeviceBuffer> tables_;  // device pointer tables for mix
   std::array<DeviceBuffer, 2> segments_;  // proj segment tables: [single-input sliding, three-input]

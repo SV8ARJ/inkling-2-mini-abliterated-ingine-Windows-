@@ -71,8 +71,6 @@ void GraphExec::launch(cudaStream_t stream) const {
 
 Runtime::Runtime(const RuntimeOptions& options) : options_(options) {
   if (options.max_ctx < 16) throw std::invalid_argument("max_ctx must be at least 16");
-  if (options.loop_passes < 1 || options.loop_passes > PASSES) throw std::invalid_argument("loop_passes must be in 1..3");
-  if (options.loop_passes != PASSES && options.spec) throw std::invalid_argument("experimental loop passes require speculative decoding off");
   stream_ = make_high_priority_stream();
   weights_ = load_weights(options.model_dir, options.dense_fp8, stream_);
   ablation_ = load_ablation(options.ablation);
@@ -82,8 +80,6 @@ Runtime::Runtime(const RuntimeOptions& options) : options_(options) {
 Runtime::Runtime(const RuntimeOptions& options, Weights weights, Ablation ablation)
     : options_(options), weights_(std::move(weights)), ablation_(std::move(ablation)) {
   if (options.max_ctx < 16) throw std::invalid_argument("max_ctx must be at least 16");
-  if (options.loop_passes < 1 || options.loop_passes > PASSES) throw std::invalid_argument("loop_passes must be in 1..3");
-  if (options.loop_passes != PASSES && options.spec) throw std::invalid_argument("experimental loop passes require speculative decoding off");
   stream_ = make_high_priority_stream();
   init();
 }
@@ -91,7 +87,7 @@ Runtime::Runtime(const RuntimeOptions& options, Weights weights, Ablation ablati
 void Runtime::init() {
   const RuntimeOptions& options = options_;
   state_ = make_state(options.max_ctx, options.kv_fp8);
-  decoder_ = std::make_unique<Decoder>(weights_, ablation_, state_, true, options.loop_passes);
+  decoder_ = std::make_unique<Decoder>(weights_, ablation_, state_, true);
   pos_ = DeviceBuffer(sizeof(std::int64_t));
   pos_.fill(0);
   token_ = DeviceBuffer(kMaxWidth * sizeof(std::int64_t));

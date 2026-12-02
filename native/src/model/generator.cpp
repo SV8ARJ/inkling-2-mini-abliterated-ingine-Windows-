@@ -61,7 +61,7 @@ class EngineGenerator final : public Generator {
       : options_(options),
         runtime_(std::move(runtime)),
         rt_(*runtime_),
-        prefiller_(rt_.weights(), rt_.ablation(), options.prefill_chunk, rt_.stream(), options.loop_passes),
+        prefiller_(rt_.weights(), rt_.ablation(), options.prefill_chunk, rt_.stream()),
         chunk_tokens_(std::size_t(options.prefill_chunk) * sizeof(std::int32_t)),
         logits_(std::size_t(UNPADDED_VOCAB) * sizeof(float)),
         token_(sizeof(std::int32_t)),
