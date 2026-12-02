@@ -279,7 +279,7 @@ struct Buffers {
   std::vector<DeviceBuffer> storage;
 
   // fast.Buffers.blocks: completed blocks visible to layer l's attention read in pass p
-  std::vector<const float*> blocks(int l, int p) const;
+  std::vector<const float*> blocks(int l, int p, int loop_passes = PASSES) const;
 };
 
 }  // namespace ingine::model

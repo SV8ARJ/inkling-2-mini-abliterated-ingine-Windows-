@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
 #endif
   std::string model_dir, host = "127.0.0.1", ablation, backend = "fast", model_id, log_level = "INFO";
   int port = 8003, max_ctx = 65536, max_queue = 4, max_model_len = 0, park_mb = -1, park_ram_mb = 0;
+  int loop_passes = 3;
   bool engine = false, fake = false, dense_fp8 = false, kv_fp8 = false, spec = false, no_vision = false;
   bool default_stream_usage = false;
   int image_max_tokens = 4096, max_images = 16, max_image_tokens = 32768;
@@ -117,6 +118,7 @@ int main(int argc, char** argv) {
   ap.exclusive({"--engine", "--fake"}, true);
   ap.option("--ablation", "", "ablation file (safetensors) applied at every visit", &ablation);
   ap.option("--max-ctx", "", "positions held by the full-attention caches", &max_ctx);
+  ap.option("--loop-passes", "", "experimental loop passes 1..3 (default: 3; 1 or 2 require --spec off)", &loop_passes);
   ap.option("--backend", "{fast}", "decode step implementation", &backend, {"fast"});
   ap.flag("--dense-fp8", "FP8 E4M3 dense projections and head (row scales)", &dense_fp8);
   ap.flag("--spec", "DSpark speculative decoding (mtp.safetensors drafter)", &spec);
@@ -149,6 +151,10 @@ int main(int argc, char** argv) {
   ap.option("--top-k", "", "top_k of requests that omit it, 0 = off (default: generation_config.json, else 0)",
             &top_k);
   ap.parse(argc, argv);
+  if (loop_passes < 1 || loop_passes > 3 || (loop_passes != 3 && spec)) {
+    std::cerr << "ingine-serve: error: --loop-passes must be 1..3; 1 or 2 require --spec off\n";
+    return 2;
+  }
   if (park_ram_mb < 0) {
     std::cerr << "ingine-serve: error: --park-ram-mb must be at least 0\n";
     return 2;
@@ -188,6 +194,7 @@ int main(int argc, char** argv) {
       options.model_dir = model_dir;
       options.ablation = ablation;
       options.max_ctx = max_ctx;
+      options.loop_passes = loop_passes;
       options.dense_fp8 = dense_fp8;
       options.kv_fp8 = kv_fp8;
       options.spec = spec;

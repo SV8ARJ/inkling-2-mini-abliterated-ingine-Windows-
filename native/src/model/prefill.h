@@ -38,7 +38,7 @@ struct EmbedRows {
 
 class Prefiller {
  public:
-  Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaStream_t stream);
+  Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaStream_t stream, int loop_passes = PASSES);
   ~Prefiller();
   Prefiller(const Prefiller&) = delete;
   Prefiller& operator=(const Prefiller&) = delete;
@@ -56,6 +56,7 @@ class Prefiller {
   const Weights& w_;
   const Ablation& abl_;
   int max_chunk_;
+  int loop_passes_;
   cudaStream_t stream_;
   std::unique_ptr<kernels::prefill::Gemm> gemm_;
   std::vector<DeviceBuffer> storage_;

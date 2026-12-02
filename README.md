@@ -46,6 +46,12 @@ trusted network. The ablation and model paths are relative to the current direct
 | `--host` / `--port`           | Set the listening address and port; the server has no authentication.                 |
 | `--version`                   | Print the numbered Windows server build, for example `ARJ-002`.                       |
 | `--default-stream-usage` | Include usage in streaming responses by default; clients can explicitly disable it with `stream_options.include_usage: false`. |
+| `--loop-passes 1\|2\|3` | Experimental loop count (default: 3). One or two passes require `--spec` to be omitted and can substantially degrade output. |
+
+**Experimental loop counts:** keep the default of three for normal use. In initial smoke tests, one pass produced
+repetitive text and two passes entered the thinking channel despite thinking being disabled, causing a server error.
+Reduced-pass cache, image and long-context behavior has not been validated. The current implementation keeps the
+three-pass buffer allocations, so it does not promise VRAM savings.
 
 Request logs include the connecting IP, prompt-token count, timing and reuse information. The optional
 `start-serve-logged.cmd` launcher runs a deployment's `start-serve.cmd`, retaining console output and saving a
