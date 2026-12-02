@@ -99,6 +99,7 @@ int main(int argc, char** argv) {
   std::string model_dir, host = "127.0.0.1", ablation, backend = "fast", model_id, log_level = "INFO";
   int port = 8003, max_ctx = 65536, max_queue = 4, max_model_len = 0, park_mb = -1, park_ram_mb = 0;
   bool engine = false, fake = false, dense_fp8 = false, kv_fp8 = false, spec = false, no_vision = false;
+  bool default_stream_usage = false;
   int image_max_tokens = 4096, max_images = 16, max_image_tokens = 32768;
   double spec_threshold = 0.8, fake_delay = 0.02;
   // sampling defaults; negative: from generation_config.json
@@ -111,6 +112,8 @@ int main(int argc, char** argv) {
   ap.option("--port", "", "", &port);
   ap.flag("--engine", "serve the model with ingine", &engine);
   ap.flag("--fake", "serve canned outputs (FakeGenerator)", &fake);
+  ap.flag("--default-stream-usage", "include streaming usage unless explicitly disabled by the request",
+          &default_stream_usage);
   ap.exclusive({"--engine", "--fake"}, true);
   ap.option("--ablation", "", "ablation file (safetensors) applied at every visit", &ablation);
   ap.option("--max-ctx", "", "positions held by the full-attention caches", &max_ctx);
@@ -203,6 +206,7 @@ int main(int argc, char** argv) {
     server_options.max_queue = max_queue;
     server_options.max_model_len = max_model_len;
     server_options.model_id = model_id;
+    server_options.default_stream_usage = default_stream_usage;
     server_options.sampling = generation_defaults(model_dir);
     if (temperature >= 0) server_options.sampling.temperature = float(temperature);
     if (top_p >= 0) server_options.sampling.top_p = float(top_p);

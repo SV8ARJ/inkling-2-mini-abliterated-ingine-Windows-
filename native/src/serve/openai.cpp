@@ -197,7 +197,7 @@ bool truthy(const Json& value) {
 }
 
 ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max_model_len,
-                          const model::Sampling& defaults, const ImageOptions& image_options) {
+                          const model::Sampling& defaults, const ImageOptions& image_options, bool default_stream_usage) {
   if (num_int(body, "n", Bound{1, "1"}, Bound{1, "1"}).value_or(1) != 1) {
     throw BadRequest("only n=1 is supported", "n");
   }
@@ -268,6 +268,7 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
     if (!it->is_boolean()) throw BadRequest("'stream' must be a boolean", "stream");
     req.stream = it->get<bool>();
   }
+  req.include_usage = default_stream_usage;
   if (auto it = body.find("stream_options"); it != body.end() && truthy(*it)) {
     if (!it->is_object()) throw BadRequest("'stream_options' must be an object", "stream_options");
     if (auto u = it->find("include_usage"); u != it->end()) req.include_usage = truthy(*u);

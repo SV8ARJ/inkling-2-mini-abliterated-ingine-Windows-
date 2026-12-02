@@ -45,6 +45,7 @@ trusted network. The ablation and model paths are relative to the current direct
 | `--park-mb`                   | Set the VRAM parking budget; when omitted, the server chooses a budget automatically. |
 | `--host` / `--port`           | Set the listening address and port; the server has no authentication.                 |
 | `--version`                   | Print the numbered Windows server build, for example `ARJ-002`.                       |
+| `--default-stream-usage` | Include usage in streaming responses by default; clients can explicitly disable it with `stream_options.include_usage: false`. |
 
 Request logs include the connecting IP, prompt-token count, timing and reuse information. The optional
 `start-serve-logged.cmd` launcher runs a deployment's `start-serve.cmd`, retaining console output and saving a
