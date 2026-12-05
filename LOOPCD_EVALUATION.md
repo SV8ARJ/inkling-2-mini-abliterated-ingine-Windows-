@@ -69,3 +69,21 @@ All six rows used thinking off. The first pair traded `minPath` and `tri` and bo
 - **MMLU-Pro, 40 paired multiple-choice questions (`ARJ-019`):** DSpark 23/40, lens 2 + DSpark 20/40 (0 wins, 3 losses). No cutoffs. Accepting a repeated answer letter adds one correct response to each and leaves the gap unchanged.
 - **DSpark replay compatibility (`ARJ-021`):** greedy and sampled smoke requests completed with both replay passes. Some greedy strings differed with speculation enabled. One longer response showed that narrow verification could be faster than replay alone while always verifying all seven drafts could be slower.
 - **Vision (`ARJ-022`):** all ten configurations passed red/blue identification, a repeated image prompt, and a follow-up about the original image. Replay shares the expert's image embeddings within a request, but re-encodes images when rebuilding its prompt state in later requests.
+
+## Deployment regression: shared prefill and RAM parking
+
+Isolated HTTP tests on the RTX 5090 used dense FP8, FP8 KV, DSpark, vision, streaming usage, `--park-mb 0`, and `--park-ram-mb 20480`. `ARJ-014` and `ARJ-022` with LoopCD off used a 327,680-token context; `ARJ-022` replay pass 1 used a 245,760-token context and included an image in each long conversation.
+
+| Build and mode | Cold prefill HTTP time (two prompts) | Exact RAM restore HTTP time | RAM-restored follow-up HTTP time (two prompts) |
+|---|---:|---:|---:|
+| `ARJ-014`, deployed baseline | 33.12–34.28 s | 1.02 s | 0.55–1.37 s |
+| `ARJ-022`, LoopCD off | 32.24–32.78 s | 0.90 s | 0.47–1.22 s |
+| `ARJ-022`, replay 1 + DSpark | 47.60–48.23 s | 16.25 s | 15.89–16.63 s |
+
+All three modes retrieved the expected tickets in five requests per mode. Logs verified **3,814 MiB RAM checkpoints** with 224,867–224,873 reused tokens: the exact restore prefilled zero expert tokens; each restored follow-up prefilled 23. Replay still rebuilds its reduced-pass context from scratch, which explains the long HTTP times despite expert reuse. These timings are one regression run, not a throughput benchmark.
+
+All modes passed four streaming-usage cases (omitted options, empty options, explicit opt-out and opt-in), two image color checks and a required tool call. The two short greedy text outputs matched between `ARJ-014` and `ARJ-022` with LoopCD off. `text_stream` passed; `serve_scheduler` failed on an unchanged Windows assertion expecting an exception type string without the MSVC `class` prefix.
+
+The rebuilt Windows CUDA regression set passed all six tests: `model_reuse`,
+`prefill_rows`, `prefill_model_kvfp8`, `spec_accept`, `spec_sampling_fidelity`,
+and `spec_forced`.
