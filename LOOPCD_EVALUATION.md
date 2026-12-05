@@ -2,7 +2,7 @@
 
 ## Deployment decision
 
-Keep DSpark alone for now. It solved all 24 HumanEval+ tasks at medium reasoning effort and had the shortest median response time. On a harder six-task LiveCodeBench sample, each replay variant solved one additional problem, but they solved different problems and both took longer. Neither result alone justifies deployment. The production server remains `ARJ-014`; the experiment runs separately on the `LoopCD` branch.
+Keep DSpark alone as the default. It solved all 24 HumanEval+ tasks at medium reasoning effort and had the shortest median response time. On a harder six-task LiveCodeBench sample, each replay variant solved one additional problem, but they solved different problems and both took longer. The tested `ARJ-022` binary was deployed with LoopCD off in both existing launch profiles. The code remains on the `LoopCD` branch.
 
 ## Configurations
 
@@ -87,3 +87,8 @@ All modes passed four streaming-usage cases (omitted options, empty options, exp
 The rebuilt Windows CUDA regression set passed all six tests: `model_reuse`,
 `prefill_rows`, `prefill_model_kvfp8`, `spec_accept`, `spec_sampling_fidelity`,
 and `spec_forced`.
+
+The installed `ARJ-022` binary passed an additional loopback smoke test on port
+11435 with LoopCD off and the live 327,680-token profile: streaming usage,
+images, tool calls, and text generation. The verified rollback executable is
+`L:\bin\ingine\ingine-serve-ARJ-014-before-LoopCD.exe`.
