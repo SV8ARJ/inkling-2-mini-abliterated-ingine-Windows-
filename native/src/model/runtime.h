@@ -24,6 +24,7 @@
 #include "ingine/generator.h"
 
 #include <cuda_runtime.h>
+#include "loop_cd.h"
 
 #include <array>
 #include <cstdint>
@@ -51,7 +52,8 @@ void reset_state(State& state, cudaStream_t stream);
 // ---- fast.FastDecoder
 class Decoder {
  public:
-  Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl = true);
+  Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl = true, int loop_cd_pass = 0,
+          int passes = PASSES);
   ~Decoder();
   Decoder(const Decoder&) = delete;
   Decoder& operator=(const Decoder&) = delete;
@@ -68,6 +70,8 @@ class Decoder {
   const Ablation& abl_;
   State& st_;
   bool pdl_;
+  LoopCD loop_cd_;
+  int passes_;
   DeviceBuffer attn_ws_;  // attn workspace for up to 8 rows (zeroed once)
   std::map<std::vector<const float*>, DeviceBuffer> tables_;  // device pointer tables for mix
   std::array<DeviceBuffer, 2> segments_;  // proj segment tables: [single-input sliding, three-input]
@@ -178,11 +182,15 @@ class Runtime {
   void record_save_verify(int m, cudaStream_t stream);
   void record_rollback(int m, const std::int32_t* accepted, cudaStream_t stream);
   std::int64_t* tokens() { return static_cast<std::int64_t*>(token_.p); }  // the shared int64 [8] input tokens
+  State& replay_state() { return replay_state_; }
+  float* replay_prompt_logits() { return static_cast<float*>(replay_buffers_.at(1).logits.data); }
 
  private:
   void init();
   void capture(int m, bool history);
-  StatePtrs state_ptrs() const;
+  void decode_step(int m, bool history, cudaStream_t stream);
+  static StatePtrs state_ptrs(const State& state);
+  StatePtrs state_ptrs() const { return state_ptrs(state_); }
 
   RuntimeOptions options_;
   cudaStream_t stream_ = nullptr;
@@ -190,6 +198,9 @@ class Runtime {
   Ablation ablation_;
   State state_;
   std::unique_ptr<Decoder> decoder_;
+  State replay_state_;
+  std::unique_ptr<Decoder> replay_decoder_;
+  std::map<int, Buffers> replay_buffers_;
   DeviceBuffer pos_, token_;
   std::map<int, Buffers> buffers_;
   std::map<int, bool> history_;
@@ -198,6 +209,8 @@ class Runtime {
   // rollback scratch (VerifyBackup) and the width-1 undo records (StepUndo by position parity)
   DeviceBuffer backup_storage_;
   VerifyBackup backup_{};
+  DeviceBuffer replay_backup_storage_;
+  VerifyBackup replay_backup_{};
   std::array<DeviceBuffer, 2> undo_storage_;
   std::array<StepUndo, 2> undo_{};
   MappedHostBuffer chain_host_;  // int32 [2]: tokens published by chain_advance, by position parity

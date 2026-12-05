@@ -46,6 +46,15 @@ trusted network. The ablation and model paths are relative to the current direct
 | `--host` / `--port`           | Set the listening address and port; the server has no authentication.                 |
 | `--version`                   | Print the numbered Windows server build, for example `ARJ-002`.                       |
 | `--default-stream-usage` | Include usage in streaming responses by default; clients can explicitly disable it with `stream_options.include_usage: false`. |
+| `--loop-cd` | Experimental [LoopCD](https://arxiv.org/abs/2609.24196) logit lens. Off by default; supports images and may be combined with `--spec`. |
+| `--loop-cd-pass 1\|2` | Select the early pass to contrast against the full three-pass output. Default: 1. |
+| `--loop-cd-replay` | Use a separate reduced-pass forward path through the post-loop layers for the contrast logits. Requires `--loop-cd`; may be combined with `--spec`. |
+
+LoopCD projects an early-pass residual through the final norm and vocabulary head,
+without replaying the post-loop layers. It uses contrast weight `0.3` and an expert
+plausibility threshold of `0.1`. Quality gains on Inkling have not been established.
+The replay prototype shares the expert weights and image embeddings but has its
+own inference state and rebuilds its prompt context. It takes extra memory and compute.
 
 Request logs include the connecting IP, prompt-token count, timing and reuse information. The optional
 `start-serve-logged.cmd` launcher runs a deployment's `start-serve.cmd`, retaining console output and saving a

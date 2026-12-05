@@ -86,8 +86,13 @@ Runtime::Runtime(const RuntimeOptions& options, Weights weights, Ablation ablati
 
 void Runtime::init() {
   const RuntimeOptions& options = options_;
+  if (options.loop_cd_pass < 0 || options.loop_cd_pass >= PASSES)
+    throw std::invalid_argument("LoopCD pass must be 0 (off), 1 or 2");
+  if (options.loop_cd_replay && !options.loop_cd_pass)
+    throw std::invalid_argument("LoopCD replay requires a contrast pass");
   state_ = make_state(options.max_ctx, options.kv_fp8);
-  decoder_ = std::make_unique<Decoder>(weights_, ablation_, state_, true);
+  decoder_ = std::make_unique<Decoder>(weights_, ablation_, state_, true,
+                                       options.loop_cd_replay ? 0 : options.loop_cd_pass);
   pos_ = DeviceBuffer(sizeof(std::int64_t));
   pos_.fill(0);
   token_ = DeviceBuffer(kMaxWidth * sizeof(std::int64_t));
@@ -112,16 +117,28 @@ void Runtime::init() {
       history_[w] = true;
       verify_widths_.push_back(w);
     }
-    backup_storage_ = DeviceBuffer(kBackupBytes);
-    Carve c{static_cast<char*>(backup_storage_.p)};
-    for (int i = 0; i < 4; ++i) backup_.conv[i] = c.take<float>(std::size_t(NUM_VISITS) * 3 * CONV_COLS[i]);
-    backup_.k = c.take<__nv_bfloat16>(std::size_t(NUM_SLIDING_VISITS) * kMaxWidth * KV_DIM);
-    backup_.v = c.take<__nv_bfloat16>(std::size_t(NUM_SLIDING_VISITS) * kMaxWidth * KV_DIM);
-    backup_.pos = c.take<std::int64_t>(std::size_t(NUM_SLIDING_VISITS) * kMaxWidth);
+    auto allocate_backup = [](DeviceBuffer& storage, VerifyBackup& backup) {
+      storage = DeviceBuffer(kBackupBytes);
+      Carve c{static_cast<char*>(storage.p)};
+      for (int i = 0; i < 4; ++i) backup.conv[i] = c.take<float>(std::size_t(NUM_VISITS) * 3 * CONV_COLS[i]);
+      backup.k = c.take<__nv_bfloat16>(std::size_t(NUM_SLIDING_VISITS) * kMaxWidth * KV_DIM);
+      backup.v = c.take<__nv_bfloat16>(std::size_t(NUM_SLIDING_VISITS) * kMaxWidth * KV_DIM);
+      backup.pos = c.take<std::int64_t>(std::size_t(NUM_SLIDING_VISITS) * kMaxWidth);
+    };
+    allocate_backup(backup_storage_, backup_);
+    if (options.loop_cd_replay) allocate_backup(replay_backup_storage_, replay_backup_);
   }
   // every width reads its tokens from the shared buffer (set_inputs, chain_advance and the verify selector
   // write one place)
   for (auto& [m, b] : buffers_) b.token = rm(token_.p, DType::I64, {m});
+  if (options.loop_cd_replay) {
+    replay_state_ = make_state(options.max_ctx, options.kv_fp8);
+    replay_decoder_ = std::make_unique<Decoder>(weights_, ablation_, replay_state_, true, 0, options.loop_cd_pass);
+    for (const auto& [m, b] : buffers_) {
+      auto& replay = replay_buffers_.emplace(m, make_buffers(m)).first->second;
+      replay.token = b.token;
+    }
+  }
   for (const auto& [m, history] : history_) capture(m, history);
   CUDA_CHECK(cudaStreamSynchronize(stream_));
 }
@@ -147,29 +164,38 @@ Buffers& Runtime::buffers(int m) {
   return it->second;
 }
 
-StatePtrs Runtime::state_ptrs() const {
+StatePtrs Runtime::state_ptrs(const State& state) {
   StatePtrs p;
-  p.conv[0] = ptr<float>(state_.conv_k);
-  p.conv[1] = ptr<float>(state_.conv_v);
-  p.conv[2] = ptr<float>(state_.conv_attn);
-  p.conv[3] = ptr<float>(state_.conv_mlp);
-  p.k_ring = ptr<__nv_bfloat16>(state_.k_ring);
-  p.v_ring = ptr<__nv_bfloat16>(state_.v_ring);
-  p.ring_pos = ptr<std::int64_t>(state_.ring_pos);
+  p.conv[0] = ptr<float>(state.conv_k);
+  p.conv[1] = ptr<float>(state.conv_v);
+  p.conv[2] = ptr<float>(state.conv_attn);
+  p.conv[3] = ptr<float>(state.conv_mlp);
+  p.k_ring = ptr<__nv_bfloat16>(state.k_ring);
+  p.v_ring = ptr<__nv_bfloat16>(state.v_ring);
+  p.ring_pos = ptr<std::int64_t>(state.ring_pos);
   return p;
+}
+
+void Runtime::decode_step(int m, bool history, cudaStream_t stream) {
+  Buffers& expert = buffers(m);
+  decoder_->decode(expert, pos(), history, stream);
+  if (replay_decoder_) {
+    Buffers& replay = replay_buffers_.at(m);
+    replay_decoder_->decode(replay, pos(), history, stream);
+    contrast_logits(ptr<float>(expert.logits), ptr<float>(replay.logits), stream, m);
+  }
 }
 
 void Runtime::capture(int m, bool history) {
   // warm up so the pointer tables and kernel attributes are set outside capture; the scratch writes to the
   // conv states and ring positions are undone afterwards (the cache rows it wrote are never valid)
   const Snapshot saved = snapshot();
-  Buffers& b = buffers(m);
-  for (int i = 0; i < 2; ++i) decoder_->decode(b, pos(), history, stream_);
+  for (int i = 0; i < 2; ++i) decode_step(m, history, stream_);
   CUDA_CHECK(cudaStreamSynchronize(stream_));
   cudaGraph_t graph = nullptr;
   CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
   try {
-    decoder_->decode(b, pos(), history, stream_);
+    decode_step(m, history, stream_);
   } catch (...) {
     cudaStreamEndCapture(stream_, &graph);
     if (graph) cudaGraphDestroy(graph);
@@ -183,6 +209,7 @@ void Runtime::capture(int m, bool history) {
   CUDA_CHECK(cudaGraphUpload(exec, stream_));
   graphs_[m] = exec;
   restore(saved);
+  if (replay_decoder_) reset_state(replay_state_, stream_);
   CUDA_CHECK(cudaStreamSynchronize(stream_));
 }
 
@@ -201,7 +228,7 @@ const float* Runtime::run_step(int m) {
 
 const float* Runtime::run_step_eager(int m) {
   Buffers& b = buffers(m);
-  decoder_->decode(b, pos(), history_.at(m), stream_);
+  decode_step(m, history_.at(m), stream_);
   return static_cast<const float*>(b.logits.data);
 }
 
@@ -303,31 +330,39 @@ void Runtime::restore_full_rows(const void* src, int n) {
 void Runtime::save_verify(int P, int m) {
   if (verify_widths_.empty()) throw std::logic_error("save_verify needs the speculative widths (options.spec)");
   verify_save(state_ptrs(), backup_, nullptr, P, m, stream_);
+  if (replay_decoder_) verify_save(state_ptrs(replay_state_), replay_backup_, nullptr, P, m, stream_);
+}
+
+static std::array<const float*, 4> verify_history(const Buffers& b) {
+  return {ptr<float>(b.hist_k), ptr<float>(b.hist_v), ptr<float>(b.hist_attn), ptr<float>(b.hist_mlp)};
 }
 
 void Runtime::rollback(int P, int commit, int m) {
   if (commit == m) return;
   if (commit < 1 || commit > m) throw std::invalid_argument("rollback: commit out of range");
-  const Buffers& b = buffers(m);
-  const float* hist[4] = {ptr<float>(b.hist_k), ptr<float>(b.hist_v), ptr<float>(b.hist_attn), ptr<float>(b.hist_mlp)};
-  verify_rollback(state_ptrs(), backup_, hist, nullptr, P, nullptr, commit, m, stream_);
+  verify_rollback(state_ptrs(), backup_, verify_history(buffers(m)).data(), nullptr, P, nullptr, commit, m, stream_);
+  if (replay_decoder_)
+    verify_rollback(state_ptrs(replay_state_), replay_backup_, verify_history(replay_buffers_.at(m)).data(),
+                    nullptr, P, nullptr, commit, m, stream_);
 }
 
 void Runtime::record_step(int m, cudaStream_t stream) {
   if (!graphs_.count(m)) throw std::invalid_argument("record_step: no decode graph for width " + std::to_string(m));
-  decoder_->decode(buffers(m), pos(), history_.at(m), stream);
+  decode_step(m, history_.at(m), stream);
 }
 
 void Runtime::record_save_verify(int m, cudaStream_t stream) {
   if (verify_widths_.empty()) throw std::logic_error("record_save_verify needs the speculative widths (options.spec)");
   verify_save(state_ptrs(), backup_, pos(), 0, m, stream);
+  if (replay_decoder_) verify_save(state_ptrs(replay_state_), replay_backup_, pos(), 0, m, stream);
 }
 
 void Runtime::record_rollback(int m, const std::int32_t* accepted, cudaStream_t stream) {
   if (!history_.count(m) || !history_.at(m)) throw std::invalid_argument("record_rollback: width without history");
-  const Buffers& b = buffers(m);
-  const float* hist[4] = {ptr<float>(b.hist_k), ptr<float>(b.hist_v), ptr<float>(b.hist_attn), ptr<float>(b.hist_mlp)};
-  verify_rollback(state_ptrs(), backup_, hist, pos(), 0, accepted, 0, m, stream);
+  verify_rollback(state_ptrs(), backup_, verify_history(buffers(m)).data(), pos(), 0, accepted, 0, m, stream);
+  if (replay_decoder_)
+    verify_rollback(state_ptrs(replay_state_), replay_backup_, verify_history(replay_buffers_.at(m)).data(),
+                    pos(), 0, accepted, 0, m, stream);
 }
 
 GraphExec Runtime::capture_switch(const std::function<void(cudaStream_t, cudaGraphConditionalHandle)>& head,

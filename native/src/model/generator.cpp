@@ -61,12 +61,18 @@ class EngineGenerator final : public Generator {
       : options_(options),
         runtime_(std::move(runtime)),
         rt_(*runtime_),
-        prefiller_(rt_.weights(), rt_.ablation(), options.prefill_chunk, rt_.stream()),
+        prefiller_(rt_.weights(), rt_.ablation(), options.prefill_chunk, rt_.stream(),
+                   options.loop_cd_replay ? 0 : options.loop_cd_pass),
         chunk_tokens_(std::size_t(options.prefill_chunk) * sizeof(std::int32_t)),
         logits_(std::size_t(UNPADDED_VOCAB) * sizeof(float)),
         token_(sizeof(std::int32_t)),
         host_token_(sizeof(std::int32_t)) {
     if (options.prefill_chunk < 1) throw std::invalid_argument("prefill_chunk must be positive");
+    if (options.loop_cd_replay) {
+      replay_prefiller_ = std::make_unique<Prefiller>(rt_.weights(), rt_.ablation(), options.prefill_chunk,
+                                                      rt_.stream(), 0, options.loop_cd_pass);
+      replay_scores_ = DeviceBuffer(logits_.bytes);
+    }
     if (options.spec) {
       drafter_ = std::make_unique<Drafter>(options.model_dir, rt_.weights(), options.max_ctx, rt_.stream());
       drafter_->capture();
@@ -126,10 +132,18 @@ class EngineGenerator final : public Generator {
     auto t = std::chrono::steady_clock::now();
     try {
       prefill(prompt, full_prompt.images, stats);
+      const auto* first_logits = static_cast<const float*>(logits_.p);
+      if (replay_prefiller_) {
+        // Keep the expert's prompt logits intact for the parking checkpoint.
+        auto* scores = static_cast<float*>(replay_scores_.p);
+        CUDA_CHECK(cudaMemcpyAsync(scores, first_logits, replay_scores_.bytes, cudaMemcpyDeviceToDevice, rt_.stream()));
+        contrast_logits(scores, rt_.replay_prompt_logits(), rt_.stream());
+        first_logits = scores;
+      }
       stats.prompt_tokens = n;
       stats.image_tokens = image_tokens;
       if (spec_) {
-        std::int32_t token = sample(static_cast<const float*>(logits_.p), sampling, rng);
+        std::int32_t token = sample(first_logits, sampling, rng);
         if (!sampling.forced.empty()) token = sampling.forced[0];
         stats.prefill_seconds = seconds_since(t);
         t = std::chrono::steady_clock::now();
@@ -138,7 +152,7 @@ class EngineGenerator final : public Generator {
           spec_->generate(token, max_new_tokens, sampling, rng, stop_ids, on_tokens, stats, tokens_in_state_);
         }
       } else {
-        decode(n, max_new_tokens, sampling, rng, stop_ids, on_tokens, stats, t);
+        decode(first_logits, n, max_new_tokens, sampling, rng, stop_ids, on_tokens, stats, t);
       }
       CUDA_CHECK(cudaStreamSynchronize(rt_.stream()));
     } catch (...) {
@@ -199,7 +213,7 @@ class EngineGenerator final : public Generator {
   // host reads that token, so the GPU never waits for the host. A step launched for a token that ends the
   // generation (stop token, cancel) is undone, leaving the state at tokens_in_state_. Sets prefill_seconds
   // (until the first token is known) and restarts `t` for the decode time.
-  void decode(int n, int max_new_tokens, const Sampling& sampling, head::SamplerRng& rng,
+  void decode(const float* first_logits, int n, int max_new_tokens, const Sampling& sampling, head::SamplerRng& rng,
               std::span<const std::int32_t> stop_ids,
               const std::function<bool(std::span<const std::int32_t>)>& on_tokens, GenerateStats& stats,
               std::chrono::steady_clock::time_point& t) {
@@ -225,7 +239,7 @@ class EngineGenerator final : public Generator {
     auto launch = [&](int position) { sample_for(rt_.run_step(1), position + 1); };
     auto is_stop = [&](std::int32_t tok) { return std::find(stop_ids.begin(), stop_ids.end(), tok) != stop_ids.end(); };
 
-    sample_for(static_cast<const float*>(logits_.p), n);
+    sample_for(first_logits, n);
     if (max_new_tokens > 1) launch(n);
     std::int32_t token = rt_.chain_token(n);
     stats.prefill_seconds = seconds_since(t);
@@ -299,6 +313,10 @@ class EngineGenerator final : public Generator {
     }
     st.length = int(start);  // decode steps advance the state without its host-side length
     const std::size_t chunk = std::size_t(options_.prefill_chunk);
+    // Replay rebuilds its prompt state. Split at the expert's reuse boundary so the
+    // two prefills can share image embeddings while preserving the expert's chunks.
+    const std::size_t first_chunk = replay_prefiller_ ? 0 : start;
+    if (replay_prefiller_) reset_state(rt_.replay_state(), stream);
     struct Encoded {
       const PromptImage* image;
       DeviceBuffer rows;  // bf16 [>= tokens, HIDDEN]
@@ -306,12 +324,12 @@ class EngineGenerator final : public Generator {
     std::deque<Encoded> encoded;  // images whose rows the chunks still need (or were queued to read)
     std::size_t next_image = 0;
     while (next_image < images.size() &&
-           std::size_t(images[next_image].pos) + std::size_t(images[next_image].tokens()) <= start) {
+           std::size_t(images[next_image].pos) + std::size_t(images[next_image].tokens()) <= first_chunk) {
       ++next_image;  // inside the reused prefix
     }
     std::vector<EmbedRows> rows;
-    for (std::size_t s = start; s < n; s += chunk) {
-      const int T = int(std::min(chunk, n - s));
+    for (std::size_t s = first_chunk; s < n;) {
+      const int T = int(std::min(chunk, (s < start ? start : n) - s));
       for (; next_image < images.size() && std::size_t(images[next_image].pos) < s + std::size_t(T); ++next_image) {
         const PromptImage& image = images[next_image];
         const auto t = std::chrono::steady_clock::now();
@@ -335,14 +353,19 @@ class EngineGenerator final : public Generator {
       }
       CUDA_CHECK(cudaMemcpyAsync(chunk_tokens_.p, ids.data() + s, std::size_t(T) * sizeof(std::int32_t),
                                  cudaMemcpyHostToDevice, stream));
-      Tensor taps;
-      if (drafter_) taps = rm(taps_.p, DType::BF16, {T, NUM_TAPS, HIDDEN});
-      prefiller_.run(st, static_cast<const std::int32_t*>(chunk_tokens_.p), T, int(s), static_cast<float*>(logits_.p),
-                     drafter_ ? &taps : nullptr, rows);
-      if (drafter_) {
-        drafter_->note_tokens(ids.subspan(s, std::size_t(T)));  // the prompt's tokens join the drafter's shortlist
-        drafter_->commit(taps, int(s));
+      const auto* tokens = static_cast<const std::int32_t*>(chunk_tokens_.p);
+      if (s >= start) {
+        Tensor taps;
+        if (drafter_) taps = rm(taps_.p, DType::BF16, {T, NUM_TAPS, HIDDEN});
+        prefiller_.run(st, tokens, T, int(s), static_cast<float*>(logits_.p), drafter_ ? &taps : nullptr, rows);
+        if (drafter_) {
+          drafter_->note_tokens(ids.subspan(s, std::size_t(T)));  // the prompt's tokens join the drafter's shortlist
+          drafter_->commit(taps, int(s));
+        }
       }
+      if (replay_prefiller_)
+        replay_prefiller_->run(rt_.replay_state(), tokens, T, int(s), rt_.replay_prompt_logits(), nullptr, rows);
+      s += std::size_t(T);
     }
     if (!encoded.empty()) CUDA_CHECK(cudaStreamSynchronize(stream));  // queued chunks read the rows freed here
     tokens_in_state_.assign(ids.begin(), ids.end());
@@ -562,6 +585,8 @@ class EngineGenerator final : public Generator {
   std::unique_ptr<Runtime> runtime_;
   Runtime& rt_;
   Prefiller prefiller_;
+  std::unique_ptr<Prefiller> replay_prefiller_;
+  DeviceBuffer replay_scores_;
   std::unique_ptr<Drafter> drafter_;
   std::unique_ptr<SpecLoop> spec_;
   std::unique_ptr<VisionEncoder> vision_;  // image input (RuntimeOptions::vision)

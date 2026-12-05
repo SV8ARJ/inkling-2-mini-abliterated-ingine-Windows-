@@ -45,8 +45,9 @@ DeviceBuffer upload_ints(const std::vector<int>& v) {
 
 }  // namespace
 
-Decoder::Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl)
-    : w_(w), abl_(abl), st_(st), pdl_(pdl), attn_ws_(attn::workspace_bytes(8)) {
+Decoder::Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl, int loop_cd_pass, int passes)
+    : w_(w), abl_(abl), st_(st), pdl_(pdl), loop_cd_(loop_cd_pass), passes_(passes),
+      attn_ws_(attn::workspace_bytes(8)) {
   attn_ws_.fill(0);  // zeroed once; the kernel resets its counter itself
   segments_[0] = upload_ints(proj_layout(false, true));
   segments_[1] = upload_ints(proj_layout(false, false));
@@ -100,6 +101,7 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
   dense::embed(static_cast<const std::int64_t*>(b.token.data), m, static_cast<const __nv_bfloat16*>(w.embed.data),
                f32p(w.embed_norm), f32m(b.B0), pdl, stream);
   int prev_v = -1;
+  const int last_pass = passes_ - 1;
   int tap = 0;
   const float* attn_dirs = f32p(abl.attn_dirs);
   const float* attn_w = f32p(abl.attn_w);
@@ -109,11 +111,12 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
 
   for (int v = 0; v < NUM_VISITS; ++v) {
     const int l = VISITS[v].layer, p = VISITS[v].pass;
+    if (is_loop_layer(l) && p >= passes_) continue;
     const Layer& layer = w.layers[l];
     const bool loop = is_loop_layer(l);
     const bool msgs = loop && p > 0;
     const bool boundary = l % BLOCK == 0;
-    const std::vector<const float*> blocks = b.blocks(l, p);
+    const std::vector<const float*> blocks = b.blocks(l, p, last_pass);
 
     // ---- hidden entering this visit (the previous MLP write applied), stored where it is a block
     float* hid;
@@ -124,7 +127,7 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
     } else if (l == LOOP_START && p > 0) {
       hid = f32m(b.B1), base = f32p(b.B1), write = nullptr;
     } else {
-      hid = l == 6 ? f32m(b.B1) : l == 12 ? f32m(b.B2[p]) : l == 18 ? f32m(b.E[2]) : f32m(b.hid);
+      hid = l == 6 ? f32m(b.B1) : l == 12 ? f32m(b.B2[p]) : l == 18 ? f32m(b.E[last_pass]) : f32m(b.hid);
       base = f32p(b.part), write = f32p(b.y2);
     }
     const int pv = prev_v >= 0 ? prev_v : 0;
@@ -241,13 +244,20 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
   }
   // ---- final read; the same launch writes b.taps[:, 3] = b.xf
   const Tensor final_norm1 = rm(w.final_norm.data, DType::FP32, {1, H});
-  dense::MixParams fp = mix_params({f32p(b.B0), f32p(b.B1), f32p(b.B2[2]), f32p(b.E[2])}, f32p(b.part), f32p(b.y2),
+  dense::MixParams fp = mix_params({f32p(b.B0), f32p(b.B1), f32p(b.B2[last_pass]), f32p(b.E[last_pass])},
+                                   f32p(b.part), f32p(b.y2),
                                    mlp_dirs + std::size_t(prev_v) * H, mlp_w + 4 * std::size_t(prev_v), nullptr, &w.final_query,
                                    f32p(final_norm1), bf16m(b.xf), nullptr);
   fp.out_copy = taps + std::size_t(tap) * H;
   fp.out_copy_stride = std::int64_t(NUM_TAPS) * H;
   dense::mix(fp, pdl, stream);
   dense::head(bf16m(b.xf), m, matrix(w.unembed), f32m(b.logits), pdl, stream);
+  if (loop_cd_.pass()) {
+    const float* early = f32p(b.E[loop_cd_.pass() - 1]);
+    for (int row = 0; row < m; ++row)
+      loop_cd_.apply(w, early + std::size_t(row) * H, bf16m(b.xf),
+                     f32m(b.logits) + std::size_t(row) * UNPADDED_VOCAB, stream);
+  }
 }
 
 }  // namespace ingine::model

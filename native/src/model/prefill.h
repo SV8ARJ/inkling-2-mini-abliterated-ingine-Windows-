@@ -1,5 +1,6 @@
 // Native prompt processing: model.Model.prefill for one chunk, without PyTorch.
 #pragma once
+#include "loop_cd.h"
 
 #include "core/arena.h"
 #include "model/model_data.h"
@@ -38,7 +39,8 @@ struct EmbedRows {
 
 class Prefiller {
  public:
-  Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaStream_t stream);
+  Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaStream_t stream, int loop_cd_pass = 0,
+            int passes = PASSES);
   ~Prefiller();
   Prefiller(const Prefiller&) = delete;
   Prefiller& operator=(const Prefiller&) = delete;
@@ -56,6 +58,8 @@ class Prefiller {
   const Weights& w_;
   const Ablation& abl_;
   int max_chunk_;
+  LoopCD loop_cd_;
+  int passes_;
   cudaStream_t stream_;
   std::unique_ptr<kernels::prefill::Gemm> gemm_;
   std::vector<DeviceBuffer> storage_;

@@ -100,13 +100,13 @@ Buffers make_buffers(int m) {
   return b;
 }
 
-std::vector<const float*> Buffers::blocks(int l, int p) const {
+std::vector<const float*> Buffers::blocks(int l, int p, int last_pass) const {
   auto f = [](const Tensor& t) { return static_cast<const float*>(t.data); };
   if (l < 1) return {};
   if (l < 7) return {f(B0)};
   if (l < 13) return {f(B0), f(B1)};
-  if (l < 19) return {f(B0), f(B1), f(B2[l < LOOP_END ? p : 2])};
-  return {f(B0), f(B1), f(B2[2]), f(E[2])};
+  if (l < 19) return {f(B0), f(B1), f(B2[l < LOOP_END ? p : last_pass])};
+  return {f(B0), f(B1), f(B2[last_pass]), f(E[last_pass])};
 }
 
 }  // namespace ingine::model

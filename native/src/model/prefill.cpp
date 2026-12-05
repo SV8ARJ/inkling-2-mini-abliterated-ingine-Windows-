@@ -31,18 +31,21 @@ const __nv_bfloat16* bf16p(const Tensor& t) { return static_cast<const __nv_bflo
 const __nv_bfloat16* bf16p(const void* p) { return static_cast<const __nv_bfloat16*>(p); }
 
 // fast.Buffers.blocks
-std::vector<const float*> blocks_of(int l, int p, const float* B0, const float* B1, float* const* B2, float* const* E) {
+std::vector<const float*> blocks_of(int l, int p, const float* B0, const float* B1, float* const* B2,
+                                    float* const* E, int last_pass) {
   if (l < 1) return {};
   if (l < 7) return {B0};
   if (l < 13) return {B0, B1};
-  if (l < 19) return {B0, B1, B2[l < LOOP_END ? p : 2]};
-  return {B0, B1, B2[2], E[2]};
+  if (l < 19) return {B0, B1, B2[l < LOOP_END ? p : last_pass]};
+  return {B0, B1, B2[last_pass], E[last_pass]};
 }
 
 }  // namespace
 
-Prefiller::Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaStream_t stream)
-    : w_(w), abl_(abl), max_chunk_(max_chunk), stream_(stream), gemm_(std::make_unique<pk::Gemm>()) {
+Prefiller::Prefiller(const Weights& w, const Ablation& abl, int max_chunk, cudaStream_t stream, int loop_cd_pass,
+                     int passes)
+    : w_(w), abl_(abl), max_chunk_(max_chunk), loop_cd_(loop_cd_pass), passes_(passes), stream_(stream),
+      gemm_(std::make_unique<pk::Gemm>()) {
   if (max_chunk < 1) throw std::invalid_argument("Prefiller: max_chunk must be positive");
   const int L = WINDOW + max_chunk;
   kpos_rows_ = (L + pk::kAttnKeyTile - 1) / pk::kAttnKeyTile * pk::kAttnKeyTile;
@@ -171,12 +174,14 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
   int prev_v = -1;
   int tap = 0;
 
+  const int last_pass = passes_ - 1;
   for (int v = 0; v < NUM_VISITS; ++v) {
     const int l = VISITS[v].layer, p = VISITS[v].pass;
+    if (is_loop_layer(l) && p >= passes_) continue;
     const Layer& layer = w.layers[l];
     const bool msgs = is_loop_layer(l) && p > 0;
     const bool boundary = l % BLOCK == 0;
-    const std::vector<const float*> blocks = blocks_of(l, p, B0_, B1_, B2_, E_);
+    const std::vector<const float*> blocks = blocks_of(l, p, B0_, B1_, B2_, E_, last_pass);
 
     // ---- hidden entering this visit (the previous MLP write applied), stored where it is a block
     float* hid;
@@ -187,7 +192,7 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     } else if (l == LOOP_START && p > 0) {
       hid = B1_, base = B1_, write = nullptr;
     } else {
-      hid = l == 6 ? B1_ : l == 12 ? B2_[p] : l == 18 ? E_[2] : hid_;
+      hid = l == 6 ? B1_ : l == 12 ? B2_[p] : l == 18 ? E_[last_pass] : hid_;
       base = part_, write = y2_;
     }
     const int pv = prev_v >= 0 ? prev_v : 0;
@@ -321,12 +326,15 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
   }
 
   // ---- final read, taps, head of the last row
-  mix({B0_, B1_, B2_[2], E_[2]}, part_, y2_, mlp_dirs + std::size_t(prev_v) * H, mlp_w + 4 * std::size_t(prev_v), nullptr,
+  mix({B0_, B1_, B2_[last_pass], E_[last_pass]}, part_, y2_, mlp_dirs + std::size_t(prev_v) * H,
+       mlp_w + 4 * std::size_t(prev_v), nullptr,
       f32p(w.final_query), 1, f32p(w.final_norm), xf_, nullptr);
   if (tap_out)
     CUDA_CHECK(cudaMemcpy2DAsync(tap_out + std::size_t(NUM_TAPS - 1) * H, std::size_t(NUM_TAPS) * H * 2, xf_,
                                  std::size_t(H) * 2, std::size_t(H) * 2, T, cudaMemcpyDeviceToDevice, s));
   pk::head_logits(xf_ + std::size_t(T - 1) * H, w.unembed.w.data, f32p(w.unembed.scale), UNPADDED_VOCAB, logits, s);
+  if (loop_cd_.pass())
+    loop_cd_.apply(w, E_[loop_cd_.pass() - 1] + std::size_t(T - 1) * H, xf_, logits, s);
   CUDA_CHECK(cudaGetLastError());
   st.length = pos0 + T;
 }

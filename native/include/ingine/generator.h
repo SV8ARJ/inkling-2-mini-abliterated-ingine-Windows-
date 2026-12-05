@@ -91,6 +91,8 @@ struct RuntimeOptions {
   int prefill_chunk = 3072;
   bool dense_fp8 = true, kv_fp8 = false, spec = false;
   float spec_threshold = 0.8f;
+  int loop_cd_pass = 0;  // 0 disables; 1 or 2 selects the early-pass logit lens.
+  bool loop_cd_replay = false;  // score an independent reduced-pass forward path instead of the logit lens.
   // Conversation parking: device memory (MiB) for the checkpoints of conversations displaced by another
   // one, least recently used evicted, all released when a device allocation fails; 0 disables; negative:
   // min(3072, free memory after start-up - 4096), at least 0.

@@ -4,7 +4,59 @@
 
 #include <stdexcept>
 
+#include "loop_cd.h"
+#include "../kernels/dense/dense.h"
+#include <cub/block/block_reduce.cuh>
+#include <cuda/std/functional>
+#include <math_constants.h>
+
 namespace ingine::model {
+
+namespace {
+constexpr int CD_THREADS = 256;
+using CDReduce = cub::BlockReduce<float, CD_THREADS>;
+
+__global__ void loop_cd_norm(const float* residual, const float* norm, __nv_bfloat16* out) {
+  __shared__ CDReduce::TempStorage reduction;
+  __shared__ float scale;
+  float sum = 0;
+  for (int i = threadIdx.x; i < HIDDEN; i += CD_THREADS) sum += residual[i] * residual[i];
+  const float total = CDReduce(reduction).Sum(sum);
+  if (threadIdx.x == 0) scale = rsqrtf(total / HIDDEN + 1e-6f);
+  __syncthreads();
+  for (int i = threadIdx.x; i < HIDDEN; i += CD_THREADS)
+    out[i] = __float2bfloat16(residual[i] * scale * norm[i]);
+}
+
+__global__ void loop_cd_scores(float* expert, const float* amateur) {
+  __shared__ CDReduce::TempStorage reduction;
+  __shared__ float cutoff;
+  expert += std::size_t(blockIdx.x) * UNPADDED_VOCAB;
+  amateur += std::size_t(blockIdx.x) * UNPADDED_VOCAB;
+  float maximum = -CUDART_INF_F;
+  for (int i = threadIdx.x; i < UNPADDED_VOCAB; i += CD_THREADS) maximum = fmaxf(maximum, expert[i]);
+  const float peak = CDReduce(reduction).Reduce(maximum, cuda::maximum<>{});
+  if (threadIdx.x == 0) cutoff = peak + logf(0.1f);
+  __syncthreads();
+  // Log-softmax normalizers are constant across tokens and cancel in sampling.
+  for (int i = threadIdx.x; i < UNPADDED_VOCAB; i += CD_THREADS)
+    expert[i] = expert[i] >= cutoff ? expert[i] - 0.3f * amateur[i] : -CUDART_INF_F;
+}
+}  // namespace
+
+void contrast_logits(float* expert, const float* amateur, cudaStream_t stream, int rows) {
+  loop_cd_scores<<<rows, CD_THREADS, 0, stream>>>(expert, amateur);
+}
+
+void LoopCD::apply(const Weights& weights, const float* residual, __nv_bfloat16* scratch,
+                   float* expert, cudaStream_t stream) {
+  auto* amateur = static_cast<float*>(logits_.p);
+  loop_cd_norm<<<1, CD_THREADS, 0, stream>>>(residual, static_cast<const float*>(weights.final_norm.data), scratch);
+  const auto& head = weights.unembed;
+  kernels::dense::head(scratch, 1, {head.w.data, static_cast<const float*>(head.scale.data), head.rows()},
+                       amateur, false, stream);
+  contrast_logits(expert, amateur, stream);
+}
 namespace {
 
 __global__ void f32_to_bf16_rows_kernel(const float* __restrict__ src, int rows, int cols,

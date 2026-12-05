@@ -99,6 +99,9 @@ int main(int argc, char** argv) {
   std::string model_dir, host = "127.0.0.1", ablation, backend = "fast", model_id, log_level = "INFO";
   int port = 8003, max_ctx = 65536, max_queue = 4, max_model_len = 0, park_mb = -1, park_ram_mb = 0;
   bool engine = false, fake = false, dense_fp8 = false, kv_fp8 = false, spec = false, no_vision = false;
+  bool loop_cd = false;
+  bool loop_cd_replay = false;
+  int loop_cd_pass = 1;
   bool default_stream_usage = false;
   int image_max_tokens = 4096, max_images = 16, max_image_tokens = 32768;
   double spec_threshold = 0.8, fake_delay = 0.02;
@@ -120,6 +123,10 @@ int main(int argc, char** argv) {
   ap.option("--backend", "{fast}", "decode step implementation", &backend, {"fast"});
   ap.flag("--dense-fp8", "FP8 E4M3 dense projections and head (row scales)", &dense_fp8);
   ap.flag("--spec", "DSpark speculative decoding (mtp.safetensors drafter)", &spec);
+  ap.flag("--loop-cd", "experimental LoopCD", &loop_cd);
+  ap.flag("--loop-cd-replay", "use a reduced-pass forward path for LoopCD (requires --loop-cd)",
+          &loop_cd_replay);
+  ap.option("--loop-cd-pass", "", "early pass for LoopCD: 1 (default) or 2", &loop_cd_pass);
   ap.flag("--kv-fp8", "FP8 E4M3 full-attention KV caches (half the memory; needed for 262144 positions on 32 GB)",
           &kv_fp8);
   ap.option("--spec-threshold", "", "verify the leading drafts whose draft probability exceeds this (0 = always all 7)",
@@ -149,6 +156,14 @@ int main(int argc, char** argv) {
   ap.option("--top-k", "", "top_k of requests that omit it, 0 = off (default: generation_config.json, else 0)",
             &top_k);
   ap.parse(argc, argv);
+  if (loop_cd && (fake || loop_cd_pass < 1 || loop_cd_pass > 2)) {
+    std::cerr << "ingine-serve: --loop-cd requires the real engine and pass 1 or 2\n";
+    return 2;
+  }
+  if (loop_cd_replay && !loop_cd) {
+    std::cerr << "ingine-serve: --loop-cd-replay requires --loop-cd\n";
+    return 2;
+  }
   if (park_ram_mb < 0) {
     std::cerr << "ingine-serve: error: --park-ram-mb must be at least 0\n";
     return 2;
@@ -191,6 +206,8 @@ int main(int argc, char** argv) {
       options.dense_fp8 = dense_fp8;
       options.kv_fp8 = kv_fp8;
       options.spec = spec;
+      options.loop_cd_pass = loop_cd ? loop_cd_pass : 0;
+      options.loop_cd_replay = loop_cd_replay;
       options.spec_threshold = float(spec_threshold);
       options.park_mb = park_mb;
       options.park_ram_mb = park_ram_mb;
