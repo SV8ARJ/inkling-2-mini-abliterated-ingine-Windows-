@@ -197,7 +197,8 @@ bool truthy(const Json& value) {
 }
 
 ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max_model_len,
-                          const model::Sampling& defaults, const ImageOptions& image_options, bool default_stream_usage) {
+                          const model::Sampling& defaults, const ImageOptions& image_options, bool default_stream_usage,
+                          bool request_loop_cd) {
   if (num_int(body, "n", Bound{1, "1"}, Bound{1, "1"}).value_or(1) != 1) {
     throw BadRequest("only n=1 is supported", "n");
   }
@@ -212,6 +213,20 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
   Json effort = kwargs.contains("reasoning_effort") ? kwargs["reasoning_effort"] : Json();
   kwargs.erase("reasoning_effort");
   if (auto it = body.find("reasoning_effort"); it != body.end()) effort = *it;
+  std::optional<int> lens_pass;
+  if (effort.is_string()) {
+    const auto value = effort.get<std::string>();
+    for (const auto level : text::EFFORT_LEVELS) {
+      if (value.size() == level.size() + 2 && value.starts_with(level) &&
+          value[level.size()] == 'l' && (value.back() == '1' || value.back() == '2')) {
+        if (!request_loop_cd)
+          throw BadRequest("LoopCD effort suffixes require --allow-request-loop-cd", "reasoning_effort");
+        lens_pass = value.back() - '0';
+        effort = std::string(level);
+        break;
+      }
+    }
+  }
   // kwargs.pop("enable_thinking", body.get("enable_thinking", True))
   Json enable_thinking = true;
   if (auto it = body.find("enable_thinking"); it != body.end()) enable_thinking = *it;
@@ -237,6 +252,7 @@ ChatRequest parse_request(const Json& body, const text::ChatFormat& fmt, int max
   text::RenderedPrompt prompt = fmt.render(messages == body.end() ? kAbsent : *messages,
                                            tools == body.end() ? kAbsent : *tools, options);
   ChatRequest req;
+  req.sampling.loop_cd_pass = lens_pass;
   if (!image_parts.empty()) expand_images(image_parts, image_options, prompt.ids, req.images);
 
   const int64_t room = int64_t(max_model_len) - int64_t(prompt.ids.size());

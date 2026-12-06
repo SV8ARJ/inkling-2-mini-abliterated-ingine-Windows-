@@ -59,6 +59,7 @@ struct Exchange {
   int64_t created;
   std::optional<std::string> failure;
   std::optional<Clock::time_point> t_first;
+  std::optional<model::GenerateStats> stats;
 };
 
 // Drains the job's output into the parser until it reports a finish reason; `gone()` is polled every
@@ -73,6 +74,7 @@ void pump(Exchange& x, const std::function<bool()>& gone, const std::function<vo
       if (gone()) throw ClientDisconnected();
     }
     if (batch.empty()) continue;
+    if (batch.end) x.stats = std::move(batch.stats);
     std::vector<text::Delta> deltas;
     for (int32_t tok : batch.tokens) {
       if (x.parser.finished()) continue;
@@ -88,7 +90,7 @@ void pump(Exchange& x, const std::function<bool()>& gone, const std::function<vo
       deltas.insert(deltas.end(), std::make_move_iterator(d.begin()), std::make_move_iterator(d.end()));
     }
     if (!deltas.empty()) emit(deltas);
-    if (x.parser.finish_reason() || x.parser.error()) break;
+    if (batch.end || x.parser.error() || x.failure) break;
   }
 }
 
@@ -96,6 +98,27 @@ Json usage(const Exchange& x) {
   const int prompt = int(x.job->prompt_ids.size());
   const int completion = x.parser.num_tokens();
   return Json{{"prompt_tokens", prompt}, {"completion_tokens", completion}, {"total_tokens", prompt + completion}};
+}
+
+void add_timings(Json& response, const Exchange& x) {
+  if (!x.stats) return;
+  const auto& st = *x.stats;
+  const int prompt = int(x.job->prompt_ids.size()) - st.reused_tokens;
+  const int completion = x.parser.num_tokens();
+  Json timings{{"prompt_n", prompt}, {"cache_n", st.reused_tokens}, {"predicted_n", completion}};
+  if (st.prefill_seconds > 0) {
+    timings["prompt_ms"] = st.prefill_seconds * 1000;
+    if (prompt > 0) timings["prompt_per_second"] = prompt / st.prefill_seconds;
+  }
+  if (st.decode_seconds > 0) {
+    timings["predicted_ms"] = st.decode_seconds * 1000;
+    if (completion > 1) timings["predicted_per_second"] = (completion - 1) / st.decode_seconds;
+  }
+  if (st.spec_verified > 0) {
+    timings["draft_n"] = st.spec_verified;
+    timings["draft_n_accepted"] = st.spec_accepted;
+  }
+  response["timings"] = std::move(timings);
 }
 
 void log_done(const Exchange& x) {
@@ -150,6 +173,7 @@ ChatServer::ChatServer(model::Generator& generator, const text::ChatFormat& fmt,
         return images;
       }()),
       default_stream_usage_(options.default_stream_usage),
+      request_loop_cd_(options.request_loop_cd),
       created_(std::time(nullptr)),
       scheduler_(generator, fmt.stop_ids(), options.max_queue) {
   // A pool thread per connection, as ThreadingHTTPServer: the running request, the waiting ones, the ones
@@ -219,7 +243,8 @@ void ChatServer::handle_post(const httplib::Request& req, httplib::Response& res
       return;
     }
     if (!body.is_object()) throw BadRequest("request body must be a JSON object");
-    request = parse_request(body, fmt_, max_model_len_, sampling_defaults_, image_options_, default_stream_usage_);
+    request = parse_request(body, fmt_, max_model_len_, sampling_defaults_, image_options_, default_stream_usage_,
+                            request_loop_cd_);
   } catch (const BadRequest& e) {
     send_error(res, e.status, e.what(), e.param);
     return;
@@ -271,8 +296,7 @@ void ChatServer::complete(const httplib::Request& req, httplib::Response& res, C
       }
       message["tool_calls"] = std::move(calls);
     }
-    send_json(res, 200,
-              Json{{"id", x->job->id},
+    Json response{{"id", x->job->id},
                    {"object", "chat.completion"},
                    {"created", x->created},
                    {"model", model_id_},
@@ -282,7 +306,9 @@ void ChatServer::complete(const httplib::Request& req, httplib::Response& res, C
                                                  {"logprobs", nullptr},
                                                  {"finish_reason", result.finish_reason ? Json(*result.finish_reason)
                                                                                         : Json()}}})},
-                   {"usage", usage(*x)}});
+                    {"usage", usage(*x)}};
+    add_timings(response, *x);
+    send_json(res, 200, response);
     return;
   }
 
@@ -315,15 +341,19 @@ void ChatServer::complete(const httplib::Request& req, httplib::Response& res, C
           if (x.failure) {
             transport.write(sse(dump(error_body(500, *x.failure))));
           } else {
-            transport.write(sse(dump(chunk(x, model_id_, Json::object(), x.parser.finish_reason()))));
+            Json finish = chunk(x, model_id_, Json::object(), x.parser.finish_reason());
+            if (!x.req.include_usage) add_timings(finish, x);
+            transport.write(sse(dump(finish)));
             if (x.req.include_usage) {
-              transport.write(sse(dump(Json{{"id", x.job->id},
+              Json final{{"id", x.job->id},
                                             {"object", "chat.completion.chunk"},
                                             {"created", x.created},
                                             {"model", model_id_},
                                             {"system_fingerprint", nullptr},
                                             {"choices", Json::array()},
-                                            {"usage", usage(x)}})));
+                                            {"usage", usage(x)}};
+              add_timings(final, x);
+              transport.write(sse(dump(final)));
             }
           }
           transport.write(sse("[DONE]"));

@@ -204,6 +204,7 @@ void SpecLoop::generate(std::int32_t token, int max_new_tokens, const Sampling& 
     const int commit = acc + 1;
     round_P = P;
     round_m = r.m;
+    stats.spec_verified += r.m - 1;
     round_acc = acc;
     if (forced) {  // the run all 7 drafts would have reached
       int all = 0;

@@ -103,6 +103,7 @@ int main(int argc, char** argv) {
   bool loop_cd_replay = false;
   int loop_cd_pass = 1;
   bool default_stream_usage = false;
+  bool request_loop_cd = false;
   int image_max_tokens = 4096, max_images = 16, max_image_tokens = 32768;
   double spec_threshold = 0.8, fake_delay = 0.02;
   // sampling defaults; negative: from generation_config.json
@@ -124,6 +125,7 @@ int main(int argc, char** argv) {
   ap.flag("--dense-fp8", "FP8 E4M3 dense projections and head (row scales)", &dense_fp8);
   ap.flag("--spec", "DSpark speculative decoding (mtp.safetensors drafter)", &spec);
   ap.flag("--loop-cd", "experimental LoopCD", &loop_cd);
+  ap.flag("--allow-request-loop-cd", "accept reasoning_effort lens suffixes, e.g. lowl2", &request_loop_cd);
   ap.flag("--loop-cd-replay", "use a reduced-pass forward path for LoopCD (requires --loop-cd)",
           &loop_cd_replay);
   ap.option("--loop-cd-pass", "", "early pass for LoopCD: 1 (default) or 2", &loop_cd_pass);
@@ -156,6 +158,10 @@ int main(int argc, char** argv) {
   ap.option("--top-k", "", "top_k of requests that omit it, 0 = off (default: generation_config.json, else 0)",
             &top_k);
   ap.parse(argc, argv);
+  if (request_loop_cd && (fake || loop_cd_replay)) {
+    std::cerr << "ingine-serve: --allow-request-loop-cd requires the real engine without replay\n";
+    return 2;
+  }
   if (loop_cd && (fake || loop_cd_pass < 1 || loop_cd_pass > 2)) {
     std::cerr << "ingine-serve: --loop-cd requires the real engine and pass 1 or 2\n";
     return 2;
@@ -208,6 +214,7 @@ int main(int argc, char** argv) {
       options.spec = spec;
       options.loop_cd_pass = loop_cd ? loop_cd_pass : 0;
       options.loop_cd_replay = loop_cd_replay;
+      options.request_loop_cd = request_loop_cd;
       options.spec_threshold = float(spec_threshold);
       options.park_mb = park_mb;
       options.park_ram_mb = park_ram_mb;
@@ -224,6 +231,7 @@ int main(int argc, char** argv) {
     server_options.max_model_len = max_model_len;
     server_options.model_id = model_id;
     server_options.default_stream_usage = default_stream_usage;
+    server_options.request_loop_cd = request_loop_cd;
     server_options.sampling = generation_defaults(model_dir);
     if (temperature >= 0) server_options.sampling.temperature = float(temperature);
     if (top_p >= 0) server_options.sampling.top_p = float(top_p);

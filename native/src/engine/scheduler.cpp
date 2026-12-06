@@ -65,6 +65,7 @@ JobBatch Job::take(Clock::duration timeout) {
   // The failure and the end are reported once, after every token pushed before them.
   batch.failure = std::exchange(failure_, std::nullopt);
   batch.end = std::exchange(end_, false);
+  if (batch.end) batch.stats = std::exchange(stats_, std::nullopt);
   return batch;
 }
 
@@ -90,10 +91,11 @@ void Job::fail(std::string message) {
   cv_.notify_all();
 }
 
-void Job::finish() {
+void Job::finish(std::optional<model::GenerateStats> stats) {
   {
     std::lock_guard lock(mutex_);
     end_ = true;
+    stats_ = std::move(stats);
   }
   cv_.notify_all();
 }
@@ -155,15 +157,14 @@ void Scheduler::loop() {
       job = active_ = waiting_.front();
       waiting_.pop_front();
     }
-    run(*job);
-    job->finish();
+    job->finish(run(*job));
     std::lock_guard lock(mutex_);
     active_ = nullptr;
   }
 }
 
-void Scheduler::run(Job& job) {
-  if (job.cancelled()) return;
+std::optional<model::GenerateStats> Scheduler::run(Job& job) {
+  if (job.cancelled()) return std::nullopt;
   job.started();
   int n = 0;
   std::vector<int32_t> out;
@@ -186,15 +187,16 @@ void Scheduler::run(Job& job) {
     return more;
   };
   try {
-    const model::GenerateStats st = generator_.generate(model::Prompt{job.prompt_ids, job.images}, job.max_new_tokens,
+    model::GenerateStats st = generator_.generate(model::Prompt{job.prompt_ids, job.images}, job.max_new_tokens,
                                                         job.sampling, stop_list_, on_tokens);
     // prefix reuse of the prompt: the path, the tokens reused and prefilled, the prefill time
     server_log().info("{}: reuse={} reused={} prefilled={} prefill={:.3f}s", job.id, model::to_string(st.reuse),
                       st.reused_tokens, st.prompt_tokens - st.reused_tokens, st.prefill_seconds);
     if (!job.images.empty()) {  // images: all of the prompt, those the vision tower encoded now, its time
       server_log().info("{}: images={} image_tokens={} encoded={} vit={:.3f}s", job.id, job.images.size(),
-                        st.image_tokens, st.images_encoded, st.vision_seconds);
+                         st.image_tokens, st.images_encoded, st.vision_seconds);
     }
+    return st;
   } catch (const std::exception& e) {  // report to the client instead of killing the worker
     server_log().error("generator failed: {}: {}", type_name(e), e.what());
     job.fail("generation failed: " + type_name(e) + ": " + e.what());
@@ -202,6 +204,7 @@ void Scheduler::run(Job& job) {
     server_log().error("generator failed: unknown exception");
     job.fail("generation failed: unknown exception");
   }
+  return std::nullopt;
 }
 
 }  // namespace ingine::engine

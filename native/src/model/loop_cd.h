@@ -14,7 +14,8 @@ class LoopCD {
   explicit LoopCD(int pass) : pass_(pass), logits_(pass ? UNPADDED_VOCAB * sizeof(float) : 0) {}
   int pass() const { return pass_; }
   void apply(const Weights& weights, const float* residual, __nv_bfloat16* scratch,
-             float* expert, cudaStream_t stream);
+             float* expert, cudaStream_t stream, const float* second = nullptr,
+             const unsigned char* request_pass = nullptr);
 
  private:
   int pass_;

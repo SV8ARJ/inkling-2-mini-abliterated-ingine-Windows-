@@ -24,6 +24,7 @@ struct Sampling {
   // usual and then takes the forced token; speculative decoding accepts a draft iff it equals the forced token
   // and continues with the forced token after the accepted run. Fills GenerateStats::spec_trace.
   std::span<const int32_t> forced;
+  std::optional<int> loop_cd_pass;
 };
 
 // The token whose embedding an image token replaces (<|unused_200054|>, the chat template's image placeholder).
@@ -76,6 +77,7 @@ struct GenerateStats {
   Reuse reuse = Reuse::None;
   double prefill_seconds = 0, decode_seconds = 0;
   int spec_rounds = 0, spec_accepted = 0;
+  int spec_verified = 0;
   std::vector<SpecRoundRecord> spec_trace;  // forced replay only
   // Images: tokens of the prompt's images, how many images the vision tower encoded for this request (those
   // not inside the reused prefix) and its time (part of prefill_seconds).
@@ -93,6 +95,7 @@ struct RuntimeOptions {
   float spec_threshold = 0.8f;
   int loop_cd_pass = 0;  // 0 disables; 1 or 2 selects the early-pass logit lens.
   bool loop_cd_replay = false;  // score an independent reduced-pass forward path instead of the logit lens.
+  bool request_loop_cd = false;
   // Conversation parking: device memory (MiB) for the checkpoints of conversations displaced by another
   // one, least recently used evicted, all released when a device allocation fails; 0 disables; negative:
   // min(3072, free memory after start-up - 4096), at least 0.

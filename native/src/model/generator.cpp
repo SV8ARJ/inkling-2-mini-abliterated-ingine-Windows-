@@ -62,9 +62,9 @@ class EngineGenerator final : public Generator {
         runtime_(std::move(runtime)),
         rt_(*runtime_),
         prefiller_(rt_.weights(), rt_.ablation(), options.prefill_chunk, rt_.stream(),
-                   options.loop_cd_replay ? 0 : options.loop_cd_pass),
+                   options.request_loop_cd ? 1 : options.loop_cd_replay ? 0 : options.loop_cd_pass),
         chunk_tokens_(std::size_t(options.prefill_chunk) * sizeof(std::int32_t)),
-        logits_(std::size_t(UNPADDED_VOCAB) * sizeof(float)),
+        logits_(std::size_t(UNPADDED_VOCAB) * sizeof(float) * (options.request_loop_cd ? PASSES : 1)),
         token_(sizeof(std::int32_t)),
         host_token_(sizeof(std::int32_t)) {
     if (options.prefill_chunk < 1) throw std::invalid_argument("prefill_chunk must be positive");
@@ -128,11 +128,16 @@ class EngineGenerator final : public Generator {
     head::SamplerRng rng;
     rng.seed = sampling.seed ? *sampling.seed : (std::uint64_t(std::random_device{}()) << 32) ^ std::random_device{}();
     std::lock_guard<std::mutex> lock(mutex_);
+    const int lens_pass = sampling.loop_cd_pass.value_or(options_.loop_cd_pass);
+    if (sampling.loop_cd_pass && (!options_.request_loop_cd || lens_pass < 0 || lens_pass >= PASSES))
+      throw std::invalid_argument("per-request LoopCD lens is disabled or pass is outside 0..2");
+    if (options_.request_loop_cd) rt_.set_request_lens(lens_pass);
 
     auto t = std::chrono::steady_clock::now();
     try {
       prefill(prompt, full_prompt.images, stats);
       const auto* first_logits = static_cast<const float*>(logits_.p);
+      if (options_.request_loop_cd) first_logits += std::size_t(lens_pass) * UNPADDED_VOCAB;
       if (replay_prefiller_) {
         // Keep the expert's prompt logits intact for the parking checkpoint.
         auto* scores = static_cast<float*>(replay_scores_.p);
@@ -357,7 +362,8 @@ class EngineGenerator final : public Generator {
       if (s >= start) {
         Tensor taps;
         if (drafter_) taps = rm(taps_.p, DType::BF16, {T, NUM_TAPS, HIDDEN});
-        prefiller_.run(st, tokens, T, int(s), static_cast<float*>(logits_.p), drafter_ ? &taps : nullptr, rows);
+        prefiller_.run(st, tokens, T, int(s), static_cast<float*>(logits_.p), drafter_ ? &taps : nullptr, rows,
+                       options_.request_loop_cd && s + std::size_t(T) == n);
         if (drafter_) {
           drafter_->note_tokens(ids.subspan(s, std::size_t(T)));  // the prompt's tokens join the drafter's shortlist
           drafter_->commit(taps, int(s));

@@ -90,9 +90,16 @@ void Runtime::init() {
     throw std::invalid_argument("LoopCD pass must be 0 (off), 1 or 2");
   if (options.loop_cd_replay && !options.loop_cd_pass)
     throw std::invalid_argument("LoopCD replay requires a contrast pass");
+  if (options.request_loop_cd && options.loop_cd_replay)
+    throw std::invalid_argument("request LoopCD is only available for the lens");
+  if (options.request_loop_cd) {
+    request_lens_ = DeviceBuffer(1);
+    request_lens_.fill(0);
+  }
   state_ = make_state(options.max_ctx, options.kv_fp8);
-  decoder_ = std::make_unique<Decoder>(weights_, ablation_, state_, true,
-                                       options.loop_cd_replay ? 0 : options.loop_cd_pass);
+  decoder_ = std::make_unique<Decoder>(
+      weights_, ablation_, state_, true, options.request_loop_cd ? 1 : options.loop_cd_replay ? 0 : options.loop_cd_pass,
+      PASSES, static_cast<const unsigned char*>(request_lens_.p));
   pos_ = DeviceBuffer(sizeof(std::int64_t));
   pos_.fill(0);
   token_ = DeviceBuffer(kMaxWidth * sizeof(std::int64_t));
@@ -155,6 +162,10 @@ Runtime::~Runtime() {
 }
 
 bool Runtime::has_width(int m) const { return buffers_.count(m) != 0; }
+
+void Runtime::set_request_lens(int pass) {
+  CUDA_CHECK(cudaMemsetAsync(request_lens_.p, pass, 1, stream_));
+}
 
 std::span<const int> Runtime::verify_widths() const { return verify_widths_; }
 

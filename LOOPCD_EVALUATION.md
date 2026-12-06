@@ -2,7 +2,7 @@
 
 ## Deployment decision
 
-Keep DSpark alone as the default. It solved all 24 HumanEval+ tasks at medium reasoning effort and had the shortest median response time. On a harder six-task LiveCodeBench sample, each replay variant solved one additional problem, but they solved different problems and both took longer. The tested `ARJ-022` binary was deployed with LoopCD off in both existing launch profiles. The code remains on the `LoopCD` branch.
+Keep DSpark alone as the default. It solved all 24 HumanEval+ tasks at medium reasoning effort and had the shortest median response time. On a harder six-task LiveCodeBench sample, each replay variant solved one additional problem, but they solved different problems and both took longer. The installed `ARJ-023` binary supports request lens selection, with LoopCD and request selection off in both existing launch profiles.
 
 ## Configurations
 
@@ -92,3 +92,33 @@ The installed `ARJ-022` binary passed an additional loopback smoke test on port
 11435 with LoopCD off and the live 327,680-token profile: streaming usage,
 images, tool calls, and text generation. The verified rollback executable is
 `L:\bin\ingine\ingine-serve-ARJ-014-before-LoopCD.exe`.
+
+## Per-request lens selection (`ARJ-023`)
+
+With DSpark enabled, alternating `low`, `lowl1`, and `lowl2` on one server
+matched the corresponding static server outputs on a greedy smoke prompt.
+The server rejected a lens suffix when started without `--allow-request-loop-cd`.
+Six retrieval requests switched between plain decoding and lens passes 1 and 2
+across two 224,867–224,869-token conversations, with thinking disabled to
+score the visible answer. All six returned the expected ticket. Both forced
+RAM restores logged zero prefilled tokens after switching modes.
+
+After deployment, the installed executable passed the live-profile loopback
+smoke test with the feature off and accepted both lens suffixes when started
+with `--allow-request-loop-cd`. The verified rollback executable is
+`L:\bin\ingine\ingine-serve-ARJ-022-before-request-LoopCD.exe`.
+
+## llama-swap Activity and request-mode smoke test (`ARJ-024`)
+
+`ARJ-024` is installed at `L:\bin\ingine\ingine-serve.exe`. It reports
+llama.cpp-compatible response timings for cached tokens, prefill and decode
+rates, and verified/accepted DSpark drafts. An exact cache hit has no prefill
+rate. In a smoke test through llama-swap v275, the cold request recorded 119
+accepted out of 195 verified drafts and about 378 decode tok/s; the repeat
+reported all 30 prompt tokens cached. The rollback executable is
+`L:\bin\ingine\ingine-serve-ARJ-023-before-activity-metrics.exe`.
+
+The running llama-swap profile on `127.0.0.1:11435` was verified with model
+`G-INKLING-FREE-INGINE`, `--spec`, and `--allow-request-loop-cd`, with no
+startup lens. All nine combinations of `low`, `medium`, and `high` with no
+suffix, `l1`, or `l2` returned HTTP 200 and the expected answer.

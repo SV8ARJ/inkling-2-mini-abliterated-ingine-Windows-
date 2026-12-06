@@ -16,7 +16,9 @@ namespace {
 constexpr int CD_THREADS = 256;
 using CDReduce = cub::BlockReduce<float, CD_THREADS>;
 
-__global__ void loop_cd_norm(const float* residual, const float* norm, __nv_bfloat16* out) {
+__global__ void loop_cd_norm(const float* residual, const float* norm, __nv_bfloat16* out,
+                             const float* second, const unsigned char* request_pass) {
+  if (request_pass && *request_pass == 2) residual = second;
   __shared__ CDReduce::TempStorage reduction;
   __shared__ float scale;
   float sum = 0;
@@ -28,7 +30,8 @@ __global__ void loop_cd_norm(const float* residual, const float* norm, __nv_bflo
     out[i] = __float2bfloat16(residual[i] * scale * norm[i]);
 }
 
-__global__ void loop_cd_scores(float* expert, const float* amateur) {
+__global__ void loop_cd_scores(float* expert, const float* amateur, const unsigned char* request_pass) {
+  if (request_pass && !*request_pass) return;
   __shared__ CDReduce::TempStorage reduction;
   __shared__ float cutoff;
   expert += std::size_t(blockIdx.x) * UNPADDED_VOCAB;
@@ -45,17 +48,18 @@ __global__ void loop_cd_scores(float* expert, const float* amateur) {
 }  // namespace
 
 void contrast_logits(float* expert, const float* amateur, cudaStream_t stream, int rows) {
-  loop_cd_scores<<<rows, CD_THREADS, 0, stream>>>(expert, amateur);
+  loop_cd_scores<<<rows, CD_THREADS, 0, stream>>>(expert, amateur, nullptr);
 }
 
 void LoopCD::apply(const Weights& weights, const float* residual, __nv_bfloat16* scratch,
-                   float* expert, cudaStream_t stream) {
+                   float* expert, cudaStream_t stream, const float* second, const unsigned char* request_pass) {
   auto* amateur = static_cast<float*>(logits_.p);
-  loop_cd_norm<<<1, CD_THREADS, 0, stream>>>(residual, static_cast<const float*>(weights.final_norm.data), scratch);
+  loop_cd_norm<<<1, CD_THREADS, 0, stream>>>(residual, static_cast<const float*>(weights.final_norm.data), scratch,
+                                           second, request_pass);
   const auto& head = weights.unembed;
   kernels::dense::head(scratch, 1, {head.w.data, static_cast<const float*>(head.scale.data), head.rows()},
                        amateur, false, stream);
-  contrast_logits(expert, amateur, stream);
+  loop_cd_scores<<<1, CD_THREADS, 0, stream>>>(expert, amateur, request_pass);
 }
 namespace {
 

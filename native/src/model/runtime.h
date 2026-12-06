@@ -53,7 +53,7 @@ void reset_state(State& state, cudaStream_t stream);
 class Decoder {
  public:
   Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl = true, int loop_cd_pass = 0,
-          int passes = PASSES);
+          int passes = PASSES, const unsigned char* request_pass = nullptr);
   ~Decoder();
   Decoder(const Decoder&) = delete;
   Decoder& operator=(const Decoder&) = delete;
@@ -72,6 +72,7 @@ class Decoder {
   bool pdl_;
   LoopCD loop_cd_;
   int passes_;
+  const unsigned char* request_pass_;
   DeviceBuffer attn_ws_;  // attn workspace for up to 8 rows (zeroed once)
   std::map<std::vector<const float*>, DeviceBuffer> tables_;  // device pointer tables for mix
   std::array<DeviceBuffer, 2> segments_;  // proj segment tables: [single-input sliding, three-input]
@@ -183,6 +184,7 @@ class Runtime {
   void record_rollback(int m, const std::int32_t* accepted, cudaStream_t stream);
   std::int64_t* tokens() { return static_cast<std::int64_t*>(token_.p); }  // the shared int64 [8] input tokens
   State& replay_state() { return replay_state_; }
+  void set_request_lens(int pass);
   float* replay_prompt_logits() { return static_cast<float*>(replay_buffers_.at(1).logits.data); }
 
  private:
@@ -198,6 +200,7 @@ class Runtime {
   Ablation ablation_;
   State state_;
   std::unique_ptr<Decoder> decoder_;
+  DeviceBuffer request_lens_;
   State replay_state_;
   std::unique_ptr<Decoder> replay_decoder_;
   std::map<int, Buffers> replay_buffers_;

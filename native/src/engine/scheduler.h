@@ -29,6 +29,7 @@ struct JobBatch {
   std::vector<int32_t> tokens;
   std::optional<std::string> failure;
   bool end = false;
+  std::optional<model::GenerateStats> stats;
   bool empty() const { return tokens.empty() && !failure && !end; }
 };
 
@@ -56,7 +57,7 @@ class Job {
   void started();
   void push(const std::vector<int32_t>& tokens);
   void fail(std::string message);
-  void finish();
+  void finish(std::optional<model::GenerateStats> stats = std::nullopt);
 
   std::atomic<bool> cancel_{false};
   mutable std::mutex mutex_;
@@ -64,6 +65,7 @@ class Job {
   std::deque<int32_t> tokens_;
   std::optional<std::string> failure_;
   bool end_ = false;
+  std::optional<model::GenerateStats> stats_;
   std::optional<Clock::time_point> t_start_;
 };
 
@@ -90,7 +92,7 @@ class Scheduler {
 
  private:
   void loop();
-  void run(Job& job);
+  std::optional<model::GenerateStats> run(Job& job);
 
   model::Generator& generator_;
   const std::vector<int32_t> stop_list_;

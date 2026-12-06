@@ -28,6 +28,7 @@ struct ServerOptions {
   model::Sampling sampling;  // temperature / top_p / top_k of requests that omit them
   ImageOptions images;       // image input; in effect only when the generator supports images
   bool default_stream_usage = false;
+  bool request_loop_cd = false;
 };
 
 class ChatServer {
@@ -64,6 +65,7 @@ class ChatServer {
   const model::Sampling sampling_defaults_;
   const ImageOptions image_options_;
   const bool default_stream_usage_;
+  const bool request_loop_cd_;
   const int64_t created_;
   engine::Scheduler scheduler_;
   httplib::Server server_;

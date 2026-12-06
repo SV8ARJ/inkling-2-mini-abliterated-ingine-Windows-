@@ -16,6 +16,7 @@ commands and performance figures describe upstream and should not be assumed to 
 - A tested configuration with **327,680 tokens of context**, FP8 dense and KV, DSpark speculative decoding, image
   input, and OpenAI-compatible **Chat Completions** (`/v1/chat/completions`), including tool calls. The separate
   `/v1/responses` endpoint is not implemented.
+- Experimental [LoopCD](#opt-in-loopcd), including per-request lens selection with DSpark and image input.
 
 The Windows scripts reflect the author's local setup and may need path and toolchain adjustments; the upstream
 one-line Linux installer below is not a Windows installer. The tested server has no authentication; protect it from
@@ -49,12 +50,52 @@ trusted network. The ablation and model paths are relative to the current direct
 | `--loop-cd` | Experimental [LoopCD](https://arxiv.org/abs/2609.24196) logit lens. Off by default; supports images and may be combined with `--spec`. |
 | `--loop-cd-pass 1\|2` | Select the early pass to contrast against the full three-pass output. Default: 1. |
 | `--loop-cd-replay` | Use a separate reduced-pass forward path through the post-loop layers for the contrast logits. Requires `--loop-cd`; may be combined with `--spec`. |
+| `--allow-request-loop-cd` | Accept `reasoning_effort` lens suffixes, e.g. `lowl1`, `lowl2` or `mediuml2`. Off by default; works with `--spec`, and cannot be combined with replay. |
 
-LoopCD projects an early-pass residual through the final norm and vocabulary head,
-without replaying the post-loop layers. It uses contrast weight `0.3` and an expert
-plausibility threshold of `0.1`. Quality gains on Inkling have not been established.
-The replay prototype shares the expert weights and image embeddings but has its
-own inference state and rebuilds its prompt context. It takes extra memory and compute.
+Starting with `ARJ-024`, Chat Completions also reports llama.cpp-compatible
+`timings` for llama-swap's Activity page: cached prompt tokens, prefill and
+decode rates, and verified/accepted drafts when DSpark runs. An exact cache
+hit has no prefill rate because no new prompt tokens were processed.
+
+### Opt-in LoopCD
+
+LoopCD keeps the expert's three trained passes. The logit lens scores one early
+pass with the final norm and vocabulary head, then contrasts those scores with
+the expert's prediction. Post-loop replay instead scores the early prediction
+after running it through the post-loop layers with separate inference state.
+Both methods support DSpark and image prompts. Replay uses extra memory and
+rebuilds its reduced-pass prompt context, even when the expert restores from RAM.
+
+**Select the lens per request (`ARJ-023` or later).** Add
+`--allow-request-loop-cd` to the server command above, or to the model's `cmd`
+in llama-swap. No `--loop-cd` or `--loop-cd-pass` flag is needed for per-request
+selection. Send this JSON body to
+`POST /v1/chat/completions`:
+
+```json
+{
+  "model": "INKLING-2-MINI",
+  "messages": [
+    { "role": "user", "content": "Write a Python function that validates balanced parentheses." }
+  ],
+  "reasoning_effort": "lowl2"
+}
+```
+
+`lowl1` and `lowl2` both use `low` thinking, with lens pass 1 and 2 respectively.
+The same suffixes work with other effort levels, such as `mediuml2`. An
+unsuffixed effort uses the startup decoding mode. Per-request selection does
+not support replay; to test replay, start the server with
+`--loop-cd --loop-cd-replay --loop-cd-pass 1` (or `2`).
+
+On request-selectable servers, checkpoints retain the plain and both lens
+first-token scores so mode switches work across prefix reuse and RAM restores.
+These servers reserve lens scratch and run the extra projection even on plain
+requests. Leave the startup flag off to avoid that cost.
+
+See [LoopCD evaluation and regression results](LOOPCD_EVALUATION.md) for the
+coding comparisons and 225K-token RAM-restore checks. DSpark alone remains the
+recommended default for coding; the tests did not establish a repeatable LoopCD gain.
 
 Request logs include the connecting IP, prompt-token count, timing and reuse information. The optional
 `start-serve-logged.cmd` launcher runs a deployment's `start-serve.cmd`, retaining console output and saving a

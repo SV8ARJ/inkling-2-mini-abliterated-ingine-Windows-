@@ -45,8 +45,10 @@ DeviceBuffer upload_ints(const std::vector<int>& v) {
 
 }  // namespace
 
-Decoder::Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl, int loop_cd_pass, int passes)
+Decoder::Decoder(const Weights& w, const Ablation& abl, State& st, bool pdl, int loop_cd_pass, int passes,
+                 const unsigned char* request_pass)
     : w_(w), abl_(abl), st_(st), pdl_(pdl), loop_cd_(loop_cd_pass), passes_(passes),
+      request_pass_(request_pass),
       attn_ws_(attn::workspace_bytes(8)) {
   attn_ws_.fill(0);  // zeroed once; the kernel resets its counter itself
   segments_[0] = upload_ints(proj_layout(false, true));
@@ -253,10 +255,13 @@ void Decoder::decode(Buffers& b, const std::int64_t* pos, bool history, cudaStre
   dense::mix(fp, pdl, stream);
   dense::head(bf16m(b.xf), m, matrix(w.unembed), f32m(b.logits), pdl, stream);
   if (loop_cd_.pass()) {
-    const float* early = f32p(b.E[loop_cd_.pass() - 1]);
-    for (int row = 0; row < m; ++row)
-      loop_cd_.apply(w, early + std::size_t(row) * H, bf16m(b.xf),
-                     f32m(b.logits) + std::size_t(row) * UNPADDED_VOCAB, stream);
+    const float* early = f32p(b.E[request_pass_ ? 0 : loop_cd_.pass() - 1]);
+    for (int row = 0; row < m; ++row) {
+      const auto offset = std::size_t(row) * H;
+      loop_cd_.apply(w, early + offset, bf16m(b.xf),
+                     f32m(b.logits) + std::size_t(row) * UNPADDED_VOCAB, stream,
+                     request_pass_ ? f32p(b.E[1]) + offset : nullptr, request_pass_);
+    }
   }
 }
 

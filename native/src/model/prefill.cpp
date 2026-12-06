@@ -107,7 +107,7 @@ const float* const* Prefiller::block_table(const std::vector<const float*>& bloc
 }
 
 void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, float* logits, Tensor* taps,
-                    std::span<const EmbedRows> rows) {
+                     std::span<const EmbedRows> rows, bool all_lenses) {
   if (T < 1 || T > max_chunk_) throw std::invalid_argument("Prefiller::run: T outside 1..max_chunk");
   if (pos0 < 0 || pos0 + T > st.max_ctx)
     throw std::invalid_argument("context " + std::to_string(pos0 + T) + " exceeds max_ctx " +
@@ -333,7 +333,14 @@ void Prefiller::run(State& st, const std::int32_t* tokens, int T, int pos0, floa
     CUDA_CHECK(cudaMemcpy2DAsync(tap_out + std::size_t(NUM_TAPS - 1) * H, std::size_t(NUM_TAPS) * H * 2, xf_,
                                  std::size_t(H) * 2, std::size_t(H) * 2, T, cudaMemcpyDeviceToDevice, s));
   pk::head_logits(xf_ + std::size_t(T - 1) * H, w.unembed.w.data, f32p(w.unembed.scale), UNPADDED_VOCAB, logits, s);
-  if (loop_cd_.pass())
+  if (all_lenses) {
+    // Keep an unadjusted row plus both lens rows so a checkpoint works for any request mode.
+    for (int pass = 1; pass < PASSES; ++pass) {
+      float* adjusted = logits + std::size_t(pass) * UNPADDED_VOCAB;
+      CUDA_CHECK(cudaMemcpyAsync(adjusted, logits, UNPADDED_VOCAB * sizeof(float), cudaMemcpyDeviceToDevice, s));
+      loop_cd_.apply(w, E_[pass - 1] + std::size_t(T - 1) * H, xf_, adjusted, s);
+    }
+  } else if (loop_cd_.pass())
     loop_cd_.apply(w, E_[loop_cd_.pass() - 1] + std::size_t(T - 1) * H, xf_, logits, s);
   CUDA_CHECK(cudaGetLastError());
   st.length = pos0 + T;
