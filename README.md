@@ -1,5 +1,6 @@
 # Windows CUDA fork
-
+Made with love and Terra6.1
+  
 This fork extends [satellitedown's ingine](https://github.com/satellitedown/inkling-2-mini-abliterated-ingine)
 with a Windows build and deployment for an RTX 5090. The original project's README follows below; its Linux installer,
 commands and performance figures describe upstream and should not be assumed to apply to Windows.
